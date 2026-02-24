@@ -141,13 +141,13 @@ func TestExtractShowtimes(t *testing.T) {
 		t.Error("expired showtime def456hash not found")
 	}
 
-	// Check film format header propagation
+	// Check film format extraction
 	var foundIMAX bool
 	for _, st := range showtimes {
 		if st.ShowtimeHashCode == "ghi789hash" {
 			foundIMAX = true
-			if st.FilmFormatHeader != "IMAX" {
-				t.Errorf("IMAX showtime header = %q", st.FilmFormatHeader)
+			if st.FilmFormat != "IMAX" {
+				t.Errorf("IMAX showtime film format = %q", st.FilmFormat)
 			}
 		}
 	}

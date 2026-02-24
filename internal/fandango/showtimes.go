@@ -14,17 +14,19 @@ type ShowtimesResponse struct {
 }
 
 type APITheater struct {
+	ID                  string     `json:"id"`
 	Name                string     `json:"name"`
 	ChainCode           string     `json:"chainCode"`
 	ChainName           string     `json:"chainName"`
 	Address1            string     `json:"address1"`
 	City                string     `json:"city"`
 	State               string     `json:"state"`
+	Zip                 string     `json:"zip"`
 	Geo                 GeoPoint   `json:"geo"`
 	HasShowtimes        bool       `json:"hasShowtimes"`
 	IsTemporarilyClosed bool       `json:"isTemporarilyClosed"`
-	Slug                string     `json:"slug"`
-	FandangoID          string     `json:"fandangoId"`
+	SluggedName         string     `json:"sluggedName"`
+	TheaterPageURL      string     `json:"theaterPageUrl"`
 	Movies              []APIMovie `json:"movies"`
 }
 
@@ -36,10 +38,10 @@ type GeoPoint struct {
 type APIMovie struct {
 	ID          int          `json:"id"`
 	Title       string       `json:"title"`
-	Runtime     string       `json:"runtime"`
+	Runtime     json.Number  `json:"runtime"`
 	ReleaseDate string       `json:"releaseDate"`
 	Rating      string       `json:"rating"`
-	MovieURL    string       `json:"movieUrl"`
+	MopURI      string       `json:"mopURI"`
 	Genres      []string     `json:"genres"`
 	Variants    []APIVariant `json:"variants"`
 }
@@ -50,16 +52,23 @@ type APIVariant struct {
 
 type APIAmenityGroup struct {
 	HasReservedSeating bool          `json:"hasReservedSeating"`
-	FilmFormatHeader   string        `json:"filmFormatHeader"`
+	AmenityString      string        `json:"amenityString"`
 	Showtimes          []APIShowtime `json:"showtimes"`
 }
 
 type APIShowtime struct {
-	Date             string `json:"date"`
-	HasMatineeMsg    bool   `json:"hasMatineeMessage"`
-	ShowtimeHashCode string `json:"showtimeHashCode"`
-	Type             string `json:"type"`
-	FilmFormat       string `json:"filmFormat"`
+	Date             string          `json:"date"`
+	TicketingDate    string          `json:"ticketingDate"`
+	Expired          bool            `json:"expired"`
+	HasMatineeMsg    bool            `json:"hasMatineeMessage"`
+	ShowtimeHashCode string          `json:"showtimeHashCode"`
+	Type             string          `json:"type"`
+	FilmFormat       []APIFilmFormat `json:"filmFormat"`
+}
+
+type APIFilmFormat struct {
+	FilterName string `json:"filterName"`
+	Order      int    `json:"order"`
 }
 
 // --- Extracted domain types (flat, ready for DB insertion) ---
@@ -114,12 +123,12 @@ func ParseShowtimesResponse(data []byte) (*ShowtimesResponse, error) {
 func ExtractTheaters(resp *ShowtimesResponse) []ExtractedTheater {
 	theaters := make([]ExtractedTheater, 0, len(resp.Theaters))
 	for _, t := range resp.Theaters {
-		url := ""
-		if t.Slug != "" && t.FandangoID != "" {
-			url = "/" + t.Slug + "/" + t.FandangoID + "/theater-page"
+		url := t.TheaterPageURL
+		if url == "" && t.SluggedName != "" && t.ID != "" {
+			url = "/" + t.SluggedName + "/" + t.ID + "/theater-page"
 		}
 		theaters = append(theaters, ExtractedTheater{
-			FandangoID: t.FandangoID,
+			FandangoID: t.ID,
 			Name:       strings.TrimSpace(t.Name),
 			ChainCode:  t.ChainCode,
 			ChainName:  t.ChainName,
@@ -150,8 +159,8 @@ func ExtractMovies(resp *ShowtimesResponse) []ExtractedMovie {
 			seen[fid] = true
 
 			var runtimeMins *int
-			if m.Runtime != "" {
-				if r, err := strconv.Atoi(m.Runtime); err == nil {
+			if s := m.Runtime.String(); s != "" && s != "0" {
+				if r, err := strconv.Atoi(s); err == nil && r > 0 {
 					runtimeMins = &r
 				}
 			}
@@ -174,7 +183,7 @@ func ExtractMovies(resp *ShowtimesResponse) []ExtractedMovie {
 				RuntimeMins: runtimeMins,
 				ReleaseDate: m.ReleaseDate,
 				Rating:      NormalizeRating(m.Rating),
-				URL:         m.MovieURL,
+				URL:         m.MopURI,
 				Genres:      string(genresJSON),
 				HasReserved: hasReserved,
 			})
@@ -200,16 +209,27 @@ func ExtractShowtimes(resp *ShowtimesResponse) []ExtractedShowtime {
 						if st.ShowtimeHashCode == "" {
 							continue
 						}
+						filmFormat := ""
+						if len(st.FilmFormat) > 0 {
+							filmFormat = st.FilmFormat[0].FilterName
+						}
+						// Use explicit expired field; fall back to type check
+						expired := st.Expired || st.Type == "pastshowtime"
+						// Use ticketingDate if available, fall back to date
+						ticketingDate := st.TicketingDate
+						if ticketingDate == "" {
+							ticketingDate = st.Date
+						}
 						showtimes = append(showtimes, ExtractedShowtime{
-							TheaterFandangoID: t.FandangoID,
+							TheaterFandangoID: t.ID,
 							MovieFandangoID:   movieFID,
-							TicketingDate:     st.Date,
-							Expired:           st.Type == "pastshowtime",
+							TicketingDate:     ticketingDate,
+							Expired:           expired,
 							HasMatineeMsg:     st.HasMatineeMsg,
 							ShowtimeHashCode:  st.ShowtimeHashCode,
 							ShowtimeType:      st.Type,
-							FilmFormat:        st.FilmFormat,
-							FilmFormatHeader:  ag.FilmFormatHeader,
+							FilmFormat:        filmFormat,
+							FilmFormatHeader:  ag.AmenityString,
 						})
 					}
 				}
