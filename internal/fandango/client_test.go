@@ -2,10 +2,12 @@ package fandango
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -27,11 +29,12 @@ func TestFetchSeatMap200(t *testing.T) {
 			t.Error("Referer header not set")
 		}
 		w.Header().Set("ETag", `"etag-v1"`)
+		w.Header().Set("Content-Type", "application/json")
 		w.Write(fixture)
 	}))
 	defer srv.Close()
 
-	client := NewClient(srv.URL, 5*time.Second, 0, 0)
+	client := NewClient(srv.URL, 5*time.Second, 0, 0, nil)
 	resp, etag, err := client.FetchSeatMap(context.Background(), "abc123hash", "")
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +60,7 @@ func TestFetchSeatMap304(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := NewClient(srv.URL, 5*time.Second, 0, 0)
+	client := NewClient(srv.URL, 5*time.Second, 0, 0, nil)
 	resp, etag, err := client.FetchSeatMap(context.Background(), "abc123hash", `"etag-v1"`)
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +79,7 @@ func TestFetchSeatMapServerError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	client := NewClient(srv.URL, 5*time.Second, 0, 0)
+	client := NewClient(srv.URL, 5*time.Second, 0, 0, nil)
 	_, _, err := client.FetchSeatMap(context.Background(), "abc123hash", "")
 	if err == nil {
 		t.Error("expected error for 500 response")
@@ -93,15 +96,54 @@ func TestFetchSeatMapContextCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // cancel immediately
 
-	client := NewClient(srv.URL, 5*time.Second, 0, 0)
+	client := NewClient(srv.URL, 5*time.Second, 0, 0, nil)
 	_, _, err := client.FetchSeatMap(ctx, "abc123hash", "")
 	if err == nil {
 		t.Error("expected error for cancelled context")
 	}
 }
 
+func TestFetchSeatMapCloudflareBlock(t *testing.T) {
+	for _, code := range []int{429, 403, 503} {
+		t.Run(fmt.Sprintf("status_%d", code), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cf-Ray", "test-ray-IAD")
+				w.WriteHeader(code)
+			}))
+			defer srv.Close()
+
+			client := NewClient(srv.URL, 5*time.Second, 0, 0, nil)
+			_, _, err := client.FetchSeatMap(context.Background(), "abc123hash", "")
+			if err == nil {
+				t.Errorf("expected error for %d response", code)
+			}
+			if !strings.Contains(err.Error(), "blocked") {
+				t.Errorf("error %q should mention 'blocked'", err.Error())
+			}
+		})
+	}
+}
+
+func TestFetchSeatMapCloudflareChallenge(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Header().Set("Cf-Ray", "test-ray-IAD")
+		w.Write([]byte("<html>challenge</html>"))
+	}))
+	defer srv.Close()
+
+	client := NewClient(srv.URL, 5*time.Second, 0, 0, nil)
+	_, _, err := client.FetchSeatMap(context.Background(), "abc123hash", "")
+	if err == nil {
+		t.Error("expected error for non-JSON 200 response")
+	}
+	if !strings.Contains(err.Error(), "non-JSON") {
+		t.Errorf("error %q should mention 'non-JSON'", err.Error())
+	}
+}
+
 func TestRandSleepNoDelay(t *testing.T) {
-	client := NewClient("http://example.com", 5*time.Second, 0, 0)
+	client := NewClient("http://example.com", 5*time.Second, 0, 0, nil)
 	start := time.Now()
 	client.RandSleep(context.Background())
 	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
@@ -110,7 +152,7 @@ func TestRandSleepNoDelay(t *testing.T) {
 }
 
 func TestRandSleepContextCancel(t *testing.T) {
-	client := NewClient("http://example.com", 5*time.Second, 5*time.Second, 10*time.Second)
+	client := NewClient("http://example.com", 5*time.Second, 5*time.Second, 10*time.Second, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	start := time.Now()

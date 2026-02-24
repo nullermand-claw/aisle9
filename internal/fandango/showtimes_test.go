@@ -111,7 +111,7 @@ func TestExtractShowtimes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	showtimes := ExtractShowtimes(resp)
+	showtimes := ExtractShowtimes(resp, nil)
 	// Theater 1 (AADAF): 3 showtimes from GOAT (2 standard + 1 IMAX) + 1 from Shorts
 	// Theater 2 (BBXYZ): 0 movies, 0 showtimes
 	// Theater 3 (AANJP): closed, showtimes should be SKIPPED

@@ -195,7 +195,10 @@ func ExtractMovies(resp *ShowtimesResponse) []ExtractedMovie {
 
 // ExtractShowtimes returns flat showtime records from the API response.
 // Skips showtimes from temporarily closed theaters.
-func ExtractShowtimes(resp *ShowtimesResponse) []ExtractedShowtime {
+func ExtractShowtimes(resp *ShowtimesResponse, logger *slog.Logger) []ExtractedShowtime {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	var showtimes []ExtractedShowtime
 
 	for _, t := range resp.Theaters {
@@ -224,7 +227,7 @@ func ExtractShowtimes(resp *ShowtimesResponse) []ExtractedShowtime {
 						// Convert local theater time to UTC
 						utcDate, err := ParseTicketingDate(ticketingDate, t.State)
 						if err != nil {
-							slog.Warn("skipping showtime: bad ticketing date",
+							logger.Warn("skipping showtime: bad ticketing date",
 								"theater", t.ID, "movie", movieFID,
 								"raw", ticketingDate, "error", err)
 							continue

@@ -10,6 +10,7 @@ import (
 
 	"github.com/nano-claw/aisle9/internal/config"
 	"github.com/nano-claw/aisle9/internal/fandango"
+	"github.com/nano-claw/aisle9/internal/logging"
 	"github.com/nano-claw/aisle9/internal/model"
 	"github.com/nano-claw/aisle9/internal/store"
 	"github.com/spf13/cobra"
@@ -41,13 +42,20 @@ func ShowtimesCmd() *cobra.Command {
 }
 
 func runShowtimes(ctx context.Context, cfgPath, filePath string) error {
-	logger := slog.Default()
+	logger := logging.FromContext(ctx)
+	runStart := time.Now()
 
 	// Load config
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
+
+	logger.Info("run_config",
+		"command", "showtimes",
+		"database", cfg.Database,
+		"file", filePath,
+	)
 
 	// Open store
 	st, err := store.Open(cfg.Database)
@@ -62,7 +70,7 @@ func runShowtimes(ctx context.Context, cfgPath, filePath string) error {
 	if err != nil {
 		return fmt.Errorf("starting run: %w", err)
 	}
-	logger.Info("run started", "run_id", runID)
+	logger.Info("run_started", "run_id", runID)
 
 	// Read JSON file
 	data, err := os.ReadFile(filePath)
@@ -72,6 +80,7 @@ func runShowtimes(ctx context.Context, cfgPath, filePath string) error {
 	}
 
 	// Parse response
+	parseStart := time.Now()
 	resp, err := fandango.ParseShowtimesResponse(data)
 	if err != nil {
 		st.FailRun(ctx, runID, 0, 1)
@@ -81,12 +90,13 @@ func runShowtimes(ctx context.Context, cfgPath, filePath string) error {
 	// Extract data
 	theaters := fandango.ExtractTheaters(resp)
 	movies := fandango.ExtractMovies(resp)
-	showtimes := fandango.ExtractShowtimes(resp)
+	showtimes := fandango.ExtractShowtimes(resp, logger)
 
-	logger.Info("parsed data",
+	logger.Info("parsed_data",
 		"theaters", len(theaters),
 		"movies", len(movies),
 		"showtimes", len(showtimes),
+		"parse_elapsed", time.Since(parseStart).String(),
 	)
 
 	// Writer goroutine
@@ -111,11 +121,13 @@ func runShowtimes(ctx context.Context, cfgPath, filePath string) error {
 		return fmt.Errorf("writing data: %w", err)
 	}
 
+	logger.Info("run_complete", "run_id", runID, "total_elapsed", time.Since(runStart).String())
 	return nil
 }
 
 func writeData(ctx context.Context, st *store.Store, runID string, results <-chan writeResult, logger *slog.Logger) error {
 	var totalShowtimes, totalErrors int
+	writeStart := time.Now()
 
 	for result := range results {
 		if ctx.Err() != nil {
@@ -207,7 +219,11 @@ func writeData(ctx context.Context, st *store.Store, runID string, results <-cha
 		}
 	}
 
-	logger.Info("write complete", "showtimes_written", totalShowtimes, "errors", totalErrors)
+	logger.Info("write_complete",
+		"showtimes_written", totalShowtimes,
+		"errors", totalErrors,
+		"write_elapsed", time.Since(writeStart).String(),
+	)
 
 	if err := st.FinishRun(ctx, runID, totalShowtimes, totalErrors); err != nil {
 		return fmt.Errorf("finishing run: %w", err)

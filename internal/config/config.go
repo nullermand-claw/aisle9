@@ -25,6 +25,7 @@ type ReservationsConfig struct {
 
 type Config struct {
 	Database     string             `yaml:"database"`
+	LogLevel     string             `yaml:"log_level"`
 	LogDir       string             `yaml:"log_dir"`
 	Showtimes    ShowtimesConfig    `yaml:"showtimes"`
 	Reservations ReservationsConfig `yaml:"reservations"`

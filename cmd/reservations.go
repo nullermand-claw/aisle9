@@ -11,6 +11,7 @@ import (
 
 	"github.com/nano-claw/aisle9/internal/config"
 	"github.com/nano-claw/aisle9/internal/fandango"
+	"github.com/nano-claw/aisle9/internal/logging"
 	"github.com/nano-claw/aisle9/internal/model"
 	"github.com/nano-claw/aisle9/internal/store"
 	"github.com/spf13/cobra"
@@ -41,12 +42,23 @@ func ReservationsCmd() *cobra.Command {
 }
 
 func runReservations(ctx context.Context, cfgPath, filePath string) error {
-	logger := slog.Default()
+	logger := logging.FromContext(ctx)
+	runStart := time.Now()
 
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return fmt.Errorf("loading config: %w", err)
 	}
+
+	rcfg := cfg.Reservations
+	logger.Info("run_config",
+		"command", "reservations",
+		"database", cfg.Database,
+		"base_url", rcfg.BaseURL,
+		"delay_min_ms", rcfg.DelayMinMs,
+		"delay_max_ms", rcfg.DelayMaxMs,
+		"file", filePath,
+	)
 
 	st, err := store.Open(cfg.Database)
 	if err != nil {
@@ -59,7 +71,7 @@ func runReservations(ctx context.Context, cfgPath, filePath string) error {
 	if err != nil {
 		return fmt.Errorf("starting run: %w", err)
 	}
-	logger.Info("run started", "run_id", runID)
+	logger.Info("run_started", "run_id", runID)
 
 	// Get distinct hash codes from showtimes
 	hashCodes, err := st.ListDistinctHashCodes(ctx)
@@ -67,7 +79,7 @@ func runReservations(ctx context.Context, cfgPath, filePath string) error {
 		st.FailRun(ctx, runID, 0, 1)
 		return fmt.Errorf("listing hash codes: %w", err)
 	}
-	logger.Info("found hash codes", "count", len(hashCodes))
+	logger.Info("found_hash_codes", "count", len(hashCodes))
 
 	if len(hashCodes) == 0 {
 		logger.Info("no hash codes to process")
@@ -77,16 +89,16 @@ func runReservations(ctx context.Context, cfgPath, filePath string) error {
 
 	// If --file is provided, parse once and use for all hash codes
 	if filePath != "" {
-		return runReservationsFromFile(ctx, st, runID, hashCodes, filePath, logger)
+		return runReservationsFromFile(ctx, st, runID, hashCodes, filePath, logger, runStart)
 	}
 
 	// Create HTTP client
-	rcfg := cfg.Reservations
 	client := fandango.NewClient(
 		rcfg.BaseURL,
 		time.Duration(rcfg.TimeoutSec)*time.Second,
 		time.Duration(rcfg.DelayMinMs)*time.Millisecond,
 		time.Duration(rcfg.DelayMaxMs)*time.Millisecond,
+		logger,
 	)
 
 	// Pre-load ETags for all hash codes (avoids concurrent DB reads during fetch)
@@ -105,6 +117,9 @@ func runReservations(ctx context.Context, cfgPath, filePath string) error {
 		etagMap[hc.ShowtimeHashCode] = etag
 	}
 
+	// Count unique hash codes for progress tracking
+	total := len(etagMap)
+
 	// Writer goroutine
 	resultCh := make(chan reservationResult, 10)
 	errCh := make(chan error, 1)
@@ -115,7 +130,8 @@ func runReservations(ctx context.Context, cfgPath, filePath string) error {
 
 	// Worker: fetch seatmaps
 	seen = make(map[string]bool)
-	var totalFetched, totalSkipped, totalErrors int
+	var totalFetched, totalSkipped, totalErrors, processed int
+	loopStart := time.Now()
 
 	for _, hc := range hashCodes {
 		if ctx.Err() != nil {
@@ -137,31 +153,50 @@ func runReservations(ctx context.Context, cfgPath, filePath string) error {
 
 		resp, newETag, err := client.FetchSeatMap(ctx, hc.ShowtimeHashCode, etag)
 		if err != nil {
-			logger.Error("fetch seatmap failed", "hash", hc.ShowtimeHashCode, "err", err)
+			logger.Error("fetch_seatmap_failed", "hash", hc.ShowtimeHashCode, "err", err)
 			totalErrors++
-			continue
-		}
-
-		if resp == nil {
+		} else if resp == nil {
 			// 304 Not Modified
-			logger.Info("seatmap unchanged", "hash", hc.ShowtimeHashCode)
 			totalSkipped++
-			continue
+		} else {
+			totalFetched++
+			resultCh <- reservationResult{
+				HashCodeRow: hc,
+				SeatMap:     resp,
+				ETag:        newETag,
+			}
 		}
 
-		totalFetched++
-		resultCh <- reservationResult{
-			HashCodeRow: hc,
-			SeatMap:     resp,
-			ETag:        newETag,
+		processed++
+		elapsed := time.Since(loopStart)
+
+		// Emit progress every 10 items and on last item
+		if processed%10 == 0 || processed == total {
+			itemsPerSec := float64(processed) / elapsed.Seconds()
+			logger.Info("fetch_progress",
+				"processed", processed,
+				"total", total,
+				"fetched", totalFetched,
+				"skipped_304", totalSkipped,
+				"errors", totalErrors,
+				"elapsed", elapsed.String(),
+				"items_per_sec", fmt.Sprintf("%.2f", itemsPerSec),
+			)
 		}
 	}
 	close(resultCh)
 
-	logger.Info("fetch complete",
+	totalElapsed := time.Since(loopStart)
+	itemsPerSec := float64(0)
+	if totalElapsed.Seconds() > 0 {
+		itemsPerSec = float64(processed) / totalElapsed.Seconds()
+	}
+	logger.Info("fetch_complete",
 		"fetched", totalFetched,
 		"skipped_304", totalSkipped,
 		"errors", totalErrors,
+		"total_elapsed", totalElapsed.String(),
+		"items_per_sec", fmt.Sprintf("%.2f", itemsPerSec),
 	)
 
 	if err := <-errCh; err != nil {
@@ -169,11 +204,12 @@ func runReservations(ctx context.Context, cfgPath, filePath string) error {
 		return fmt.Errorf("writing reservations: %w", err)
 	}
 
+	logger.Info("run_complete", "run_id", runID, "total_elapsed", time.Since(runStart).String())
 	return nil
 }
 
 // runReservationsFromFile uses a local seatmap JSON file for all hash codes.
-func runReservationsFromFile(ctx context.Context, st *store.Store, runID string, hashCodes []model.ShowtimeHashCodeRow, filePath string, logger *slog.Logger) error {
+func runReservationsFromFile(ctx context.Context, st *store.Store, runID string, hashCodes []model.ShowtimeHashCodeRow, filePath string, logger *slog.Logger, runStart time.Time) error {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		st.FailRun(ctx, runID, 0, 1)
@@ -186,7 +222,7 @@ func runReservationsFromFile(ctx context.Context, st *store.Store, runID string,
 		return fmt.Errorf("parsing seatmap file: %w", err)
 	}
 
-	logger.Info("using local seatmap file",
+	logger.Info("using_local_seatmap_file",
 		"file", filePath,
 		"available", seatmap.AvailableCount(),
 		"occupied", seatmap.OccupiedCount(),
@@ -225,17 +261,20 @@ func runReservationsFromFile(ctx context.Context, st *store.Store, runID string,
 		return fmt.Errorf("writing reservations: %w", err)
 	}
 
+	logger.Info("run_complete", "run_id", runID, "total_elapsed", time.Since(runStart).String())
 	return nil
 }
 
 func writeReservations(ctx context.Context, st *store.Store, runID string, results <-chan reservationResult, logger *slog.Logger) error {
 	var totalWritten, totalErrors int
+	writeStart := time.Now()
 
 	for res := range results {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 
+		itemStart := time.Now()
 		info := res.SeatMap.SeatCounts()
 		priceCents := res.SeatMap.BestPriceCents()
 
@@ -256,14 +295,25 @@ func writeReservations(ctx context.Context, st *store.Store, runID string, resul
 			OccupiedSeats:    string(occupiedJSON),
 		})
 		if err != nil {
-			logger.Error("insert reservation failed", "hash", res.HashCodeRow.ShowtimeHashCode, "err", err)
+			logger.Error("insert_reservation_failed", "hash", res.HashCodeRow.ShowtimeHashCode, "err", err)
 			totalErrors++
 			continue
 		}
+
+		logger.LogAttrs(ctx, slog.LevelDebug, "reservation_written",
+			slog.String("hash", res.HashCodeRow.ShowtimeHashCode),
+			slog.Int("available", info.Available),
+			slog.Int("occupied", info.Occupied),
+			slog.Duration("item_elapsed", time.Since(itemStart)),
+		)
 		totalWritten++
 	}
 
-	logger.Info("write complete", "reservations_written", totalWritten, "errors", totalErrors)
+	logger.Info("write_complete",
+		"reservations_written", totalWritten,
+		"errors", totalErrors,
+		"write_elapsed", time.Since(writeStart).String(),
+	)
 
 	if err := st.FinishRun(ctx, runID, totalWritten, totalErrors); err != nil {
 		return fmt.Errorf("finishing run: %w", err)

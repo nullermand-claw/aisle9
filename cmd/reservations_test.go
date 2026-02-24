@@ -97,6 +97,7 @@ func TestRunReservationsIntegration(t *testing.T) {
 			return
 		}
 		w.Header().Set("ETag", `"etag-v1"`)
+		w.Header().Set("Content-Type", "application/json")
 		w.Write(fixture)
 	}))
 	defer srv.Close()
