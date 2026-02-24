@@ -1,0 +1,217 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/nano-claw/aisle9/internal/config"
+	"github.com/nano-claw/aisle9/internal/fandango"
+	"github.com/nano-claw/aisle9/internal/model"
+	"github.com/nano-claw/aisle9/internal/store"
+	"github.com/spf13/cobra"
+)
+
+// writeResult is sent from the main goroutine to the writer goroutine.
+type writeResult struct {
+	Theaters  []fandango.ExtractedTheater
+	Movies    []fandango.ExtractedMovie
+	Showtimes []fandango.ExtractedShowtime
+}
+
+func ShowtimesCmd() *cobra.Command {
+	var filePath string
+
+	cmd := &cobra.Command{
+		Use:   "showtimes",
+		Short: "Collect showtime data from Fandango",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfgPath, _ := cmd.Root().PersistentFlags().GetString("config")
+			return runShowtimes(cmd.Context(), cfgPath, filePath)
+		},
+	}
+
+	cmd.Flags().StringVar(&filePath, "file", "", "path to local JSON file (required)")
+	cmd.MarkFlagRequired("file")
+
+	return cmd
+}
+
+func runShowtimes(ctx context.Context, cfgPath, filePath string) error {
+	logger := slog.Default()
+
+	// Load config
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		return fmt.Errorf("loading config: %w", err)
+	}
+
+	// Open store
+	st, err := store.Open(cfg.Database)
+	if err != nil {
+		return fmt.Errorf("opening store: %w", err)
+	}
+	defer st.Close()
+
+	// Start a run
+	argsJSON, _ := json.Marshal(map[string]string{"file": filePath})
+	runID, err := st.StartRun(ctx, "showtimes", string(argsJSON))
+	if err != nil {
+		return fmt.Errorf("starting run: %w", err)
+	}
+	logger.Info("run started", "run_id", runID)
+
+	// Read JSON file
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		st.FailRun(ctx, runID, 0, 1)
+		return fmt.Errorf("reading file: %w", err)
+	}
+
+	// Parse response
+	resp, err := fandango.ParseShowtimesResponse(data)
+	if err != nil {
+		st.FailRun(ctx, runID, 0, 1)
+		return fmt.Errorf("parsing response: %w", err)
+	}
+
+	// Extract data
+	theaters := fandango.ExtractTheaters(resp)
+	movies := fandango.ExtractMovies(resp)
+	showtimes := fandango.ExtractShowtimes(resp)
+
+	logger.Info("parsed data",
+		"theaters", len(theaters),
+		"movies", len(movies),
+		"showtimes", len(showtimes),
+	)
+
+	// Writer goroutine
+	resultCh := make(chan writeResult, 1)
+	errCh := make(chan error, 1)
+
+	go func() {
+		errCh <- writeData(ctx, st, runID, resultCh, logger)
+	}()
+
+	// Send data to writer
+	resultCh <- writeResult{
+		Theaters:  theaters,
+		Movies:    movies,
+		Showtimes: showtimes,
+	}
+	close(resultCh)
+
+	// Wait for writer to finish
+	if err := <-errCh; err != nil {
+		st.FailRun(ctx, runID, 0, 1)
+		return fmt.Errorf("writing data: %w", err)
+	}
+
+	return nil
+}
+
+func writeData(ctx context.Context, st *store.Store, runID string, results <-chan writeResult, logger *slog.Logger) error {
+	var totalShowtimes, totalErrors int
+
+	for result := range results {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		// Build fandango_id -> db_id maps for theaters and movies
+		theaterIDs := make(map[string]string) // fandango_id -> db id
+		movieIDs := make(map[string]string)   // fandango_id -> db id
+
+		// Upsert theaters
+		for _, t := range result.Theaters {
+			id, err := st.UpsertTheater(ctx, model.Theater{
+				FandangoID: t.FandangoID,
+				Name:       t.Name,
+				ChainCode:  t.ChainCode,
+				ChainName:  t.ChainName,
+				Address:    t.Address,
+				City:       t.City,
+				State:      t.State,
+				Latitude:   t.Latitude,
+				Longitude:  t.Longitude,
+				IsOpen:     t.IsOpen,
+				URL:        t.URL,
+			})
+			if err != nil {
+				logger.Error("upsert theater failed", "fandango_id", t.FandangoID, "err", err)
+				totalErrors++
+				continue
+			}
+			theaterIDs[t.FandangoID] = id
+		}
+
+		// Upsert movies
+		for _, m := range result.Movies {
+			id, err := st.UpsertMovie(ctx, model.Movie{
+				FandangoID:  m.FandangoID,
+				Title:       m.Title,
+				RuntimeMins: m.RuntimeMins,
+				ReleaseDate: m.ReleaseDate,
+				Rating:      m.Rating,
+				URL:         m.URL,
+				Genres:      m.Genres,
+				HasReserved: m.HasReserved,
+			})
+			if err != nil {
+				logger.Error("upsert movie failed", "fandango_id", m.FandangoID, "err", err)
+				totalErrors++
+				continue
+			}
+			movieIDs[m.FandangoID] = id
+		}
+
+		// Insert showtimes
+		now := time.Now().UTC()
+		for _, s := range result.Showtimes {
+			theaterDBID, ok := theaterIDs[s.TheaterFandangoID]
+			if !ok {
+				logger.Warn("theater not found for showtime", "theater_fandango_id", s.TheaterFandangoID)
+				totalErrors++
+				continue
+			}
+			movieDBID, ok := movieIDs[s.MovieFandangoID]
+			if !ok {
+				logger.Warn("movie not found for showtime", "movie_fandango_id", s.MovieFandangoID)
+				totalErrors++
+				continue
+			}
+
+			_, err := st.InsertShowtime(ctx, model.Showtime{
+				TheaterID:        theaterDBID,
+				MovieID:          movieDBID,
+				RunID:            runID,
+				TicketingDate:    s.TicketingDate,
+				Expired:          s.Expired,
+				HasMatineeMsg:    s.HasMatineeMsg,
+				ShowtimeHashCode: s.ShowtimeHashCode,
+				ShowtimeType:     s.ShowtimeType,
+				FilmFormat:       s.FilmFormat,
+				FilmFormatHeader: s.FilmFormatHeader,
+				ObservedAt:       now,
+			})
+			if err != nil {
+				logger.Error("insert showtime failed", "hash", s.ShowtimeHashCode, "err", err)
+				totalErrors++
+				continue
+			}
+			totalShowtimes++
+		}
+	}
+
+	logger.Info("write complete", "showtimes_written", totalShowtimes, "errors", totalErrors)
+
+	if err := st.FinishRun(ctx, runID, totalShowtimes, totalErrors); err != nil {
+		return fmt.Errorf("finishing run: %w", err)
+	}
+
+	return nil
+}

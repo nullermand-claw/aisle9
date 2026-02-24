@@ -16,5 +16,7 @@ func NewRoot(version string) *cobra.Command {
 		Run:   func(cmd *cobra.Command, args []string) { cmd.Println(version) },
 	})
 
+	root.AddCommand(ShowtimesCmd())
+
 	return root
 }
