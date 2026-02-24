@@ -2,3 +2,4 @@ aisle9
 db/
 logs/
 *.db
+.worktrees/
