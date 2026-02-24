@@ -1,0 +1,10 @@
+database: db/aisle9.db
+log_dir: logs
+
+showtimes:
+  base_url: https://www.fandango.com
+  zip_code: "10022"
+  date: ""
+  limit: 10000
+  delay_min_ms: 500
+  delay_max_ms: 1000
