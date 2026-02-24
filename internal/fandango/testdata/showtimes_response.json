@@ -1,0 +1,156 @@
+{
+  "theaters": [
+    {
+      "name": "Cinema 123 by Angelika",
+      "chainCode": "AFC",
+      "chainName": "Angelika Film Center",
+      "address1": "1001 Third Ave.",
+      "city": "New York",
+      "state": "NY",
+      "geo": {"latitude": 40.7617, "longitude": -73.9667},
+      "hasShowtimes": true,
+      "isTemporarilyClosed": false,
+      "slug": "cinema-123-by-angelika-new-york-ny-10022",
+      "fandangoId": "AADAF",
+      "movies": [
+        {
+          "id": 239629,
+          "title": "GOAT",
+          "runtime": "120",
+          "releaseDate": "2026-02-28",
+          "rating": "PG13",
+          "movieUrl": "/goat-2026-239629/movie-overview",
+          "genres": ["Action", "Drama"],
+          "variants": [
+            {
+              "amenityGroups": [
+                {
+                  "hasReservedSeating": true,
+                  "filmFormatHeader": "Standard",
+                  "showtimes": [
+                    {
+                      "date": "2026-02-28T14:00",
+                      "hasMatineeMessage": true,
+                      "showtimeHashCode": "abc123hash",
+                      "type": "available",
+                      "filmFormat": "Standard"
+                    },
+                    {
+                      "date": "2026-02-28T10:00",
+                      "hasMatineeMessage": false,
+                      "showtimeHashCode": "def456hash",
+                      "type": "pastshowtime",
+                      "filmFormat": "Standard"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "amenityGroups": [
+                {
+                  "hasReservedSeating": true,
+                  "filmFormatHeader": "IMAX",
+                  "showtimes": [
+                    {
+                      "date": "2026-02-28T19:00",
+                      "hasMatineeMessage": false,
+                      "showtimeHashCode": "ghi789hash",
+                      "type": "available",
+                      "filmFormat": "IMAX"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": 243795,
+          "title": "Oscar Nominated Shorts",
+          "runtime": "",
+          "releaseDate": "2026-02-14",
+          "rating": "NR",
+          "movieUrl": "/oscar-nominated-shorts-2026-243795/movie-overview",
+          "genres": ["Documentary"],
+          "variants": [
+            {
+              "amenityGroups": [
+                {
+                  "hasReservedSeating": false,
+                  "filmFormatHeader": "Standard",
+                  "showtimes": [
+                    {
+                      "date": "2026-02-28T16:00",
+                      "hasMatineeMessage": false,
+                      "showtimeHashCode": "jkl012hash",
+                      "type": "available",
+                      "filmFormat": "Standard"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "The Screening Room",
+      "chainCode": "",
+      "chainName": "",
+      "address1": "100 Main St",
+      "city": "Brooklyn",
+      "state": "NY",
+      "geo": {"latitude": 40.6892, "longitude": -73.9857},
+      "hasShowtimes": true,
+      "isTemporarilyClosed": false,
+      "slug": "the-screening-room-brooklyn-ny",
+      "fandangoId": "BBXYZ",
+      "movies": []
+    },
+    {
+      "name": "AMC Painters Crossing 9",
+      "chainCode": "AMC",
+      "chainName": "AMC Theatres",
+      "address1": "500 Painters Crossing",
+      "city": "Chadds Ford",
+      "state": "PA",
+      "geo": {"latitude": 39.8726, "longitude": -75.5915},
+      "hasShowtimes": true,
+      "isTemporarilyClosed": true,
+      "slug": "amc-painters-crossing-9-chadds-ford-pa",
+      "fandangoId": "AANJP",
+      "movies": [
+        {
+          "id": 241479,
+          "title": "Avatar: Fire and Ash",
+          "runtime": "165",
+          "releaseDate": "2026-03-15",
+          "rating": "PG-13",
+          "movieUrl": "/avatar-fire-and-ash-2026-241479/movie-overview",
+          "genres": ["Action", "Adventure", "Sci-Fi"],
+          "variants": [
+            {
+              "amenityGroups": [
+                {
+                  "hasReservedSeating": true,
+                  "filmFormatHeader": "Standard",
+                  "showtimes": [
+                    {
+                      "date": "2026-02-28T20:00",
+                      "hasMatineeMessage": false,
+                      "showtimeHashCode": "mno345hash",
+                      "type": "disabled",
+                      "filmFormat": "Standard"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
