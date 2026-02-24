@@ -3,6 +3,7 @@ package fandango
 import (
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 )
@@ -220,6 +221,15 @@ func ExtractShowtimes(resp *ShowtimesResponse) []ExtractedShowtime {
 						if ticketingDate == "" {
 							ticketingDate = st.Date
 						}
+						// Convert local theater time to UTC
+						utcDate, err := ParseTicketingDate(ticketingDate, t.State)
+						if err != nil {
+							slog.Warn("skipping showtime: bad ticketing date",
+								"theater", t.ID, "movie", movieFID,
+								"raw", ticketingDate, "error", err)
+							continue
+						}
+						ticketingDate = utcDate
 						showtimes = append(showtimes, ExtractedShowtime{
 							TheaterFandangoID: t.ID,
 							MovieFandangoID:   movieFID,
@@ -229,7 +239,7 @@ func ExtractShowtimes(resp *ShowtimesResponse) []ExtractedShowtime {
 							ShowtimeHashCode:  st.ShowtimeHashCode,
 							ShowtimeType:      st.Type,
 							FilmFormat:        filmFormat,
-							FilmFormatHeader:  ag.AmenityString,
+							FilmFormatHeader:  amenityStringToJSON(ag.AmenityString),
 						})
 					}
 				}
@@ -237,6 +247,20 @@ func ExtractShowtimes(resp *ShowtimesResponse) []ExtractedShowtime {
 		}
 	}
 	return showtimes
+}
+
+// amenityStringToJSON converts a comma-separated amenity string to a JSON array.
+// e.g. "Reserved seating, Closed caption" -> `["Reserved seating","Closed caption"]`
+func amenityStringToJSON(s string) string {
+	if s == "" {
+		return "[]"
+	}
+	parts := strings.Split(s, ", ")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	j, _ := json.Marshal(parts)
+	return string(j)
 }
 
 // NormalizeRating normalizes MPAA ratings (e.g. "PG13" -> "PG-13").

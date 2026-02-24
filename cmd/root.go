@@ -17,6 +17,7 @@ func NewRoot(version string) *cobra.Command {
 	})
 
 	root.AddCommand(ShowtimesCmd())
+	root.AddCommand(ReservationsCmd())
 
 	return root
 }

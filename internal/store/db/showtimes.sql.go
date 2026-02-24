@@ -22,8 +22,8 @@ func (q *Queries) CountShowtimesByRunID(ctx context.Context, runID string) (int6
 }
 
 const insertShowtime = `-- name: InsertShowtime :one
-INSERT INTO showtimes (id, theater_id, movie_id, run_id, ticketing_date, expired, has_matinee_msg, showtime_hash_code, showtime_type, film_format, film_format_header, observed_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO showtimes (id, theater_id, movie_id, run_id, ticketing_date, expired, has_matinee_msg, showtime_hash_code, showtime_type, film_format, film_format_header, etag, observed_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 RETURNING id
 `
 
@@ -39,6 +39,7 @@ type InsertShowtimeParams struct {
 	ShowtimeType     string
 	FilmFormat       string
 	FilmFormatHeader string
+	Etag             string
 	ObservedAt       time.Time
 }
 
@@ -55,6 +56,7 @@ func (q *Queries) InsertShowtime(ctx context.Context, arg InsertShowtimeParams) 
 		arg.ShowtimeType,
 		arg.FilmFormat,
 		arg.FilmFormatHeader,
+		arg.Etag,
 		arg.ObservedAt,
 	)
 	var id string
@@ -62,8 +64,61 @@ func (q *Queries) InsertShowtime(ctx context.Context, arg InsertShowtimeParams) 
 	return id, err
 }
 
+const listDistinctHashCodes = `-- name: ListDistinctHashCodes :many
+SELECT s.showtime_hash_code, s.theater_id, s.movie_id, s.ticketing_date, s.showtime_type
+FROM showtimes s
+INNER JOIN (
+    SELECT showtime_hash_code, MAX(observed_at) AS max_observed
+    FROM showtimes
+    WHERE expired = 0
+      AND ticketing_date > strftime('%Y-%m-%dT%H:%M:%fZ','now')
+    GROUP BY showtime_hash_code
+) latest ON s.showtime_hash_code = latest.showtime_hash_code
+       AND s.observed_at = latest.max_observed
+WHERE s.expired = 0
+  AND s.ticketing_date > strftime('%Y-%m-%dT%H:%M:%fZ','now')
+ORDER BY s.ticketing_date
+`
+
+type ListDistinctHashCodesRow struct {
+	ShowtimeHashCode string
+	TheaterID        string
+	MovieID          string
+	TicketingDate    string
+	ShowtimeType     string
+}
+
+func (q *Queries) ListDistinctHashCodes(ctx context.Context) ([]ListDistinctHashCodesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listDistinctHashCodes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListDistinctHashCodesRow
+	for rows.Next() {
+		var i ListDistinctHashCodesRow
+		if err := rows.Scan(
+			&i.ShowtimeHashCode,
+			&i.TheaterID,
+			&i.MovieID,
+			&i.TicketingDate,
+			&i.ShowtimeType,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listShowtimesByRunID = `-- name: ListShowtimesByRunID :many
-SELECT id, theater_id, movie_id, run_id, ticketing_date, expired, has_matinee_msg, showtime_hash_code, showtime_type, film_format, film_format_header, observed_at, created_at
+SELECT id, theater_id, movie_id, run_id, ticketing_date, expired, has_matinee_msg, showtime_hash_code, showtime_type, film_format, film_format_header, etag, observed_at, created_at
 FROM showtimes WHERE run_id = ? ORDER BY ticketing_date
 `
 
@@ -88,6 +143,7 @@ func (q *Queries) ListShowtimesByRunID(ctx context.Context, runID string) ([]Sho
 			&i.ShowtimeType,
 			&i.FilmFormat,
 			&i.FilmFormatHeader,
+			&i.Etag,
 			&i.ObservedAt,
 			&i.CreatedAt,
 		); err != nil {

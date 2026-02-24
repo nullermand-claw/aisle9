@@ -140,12 +140,63 @@ func (s *Store) InsertShowtime(ctx context.Context, st model.Showtime) (string, 
 		ShowtimeType:     st.ShowtimeType,
 		FilmFormat:       st.FilmFormat,
 		FilmFormatHeader: st.FilmFormatHeader,
+		Etag:             st.ETag,
 		ObservedAt:       st.ObservedAt,
 	})
 	if err != nil {
 		return "", fmt.Errorf("inserting showtime: %w", err)
 	}
 	return id, nil
+}
+
+// --- Reservations ---
+
+func (s *Store) ListDistinctHashCodes(ctx context.Context) ([]model.ShowtimeHashCodeRow, error) {
+	rows, err := s.queries.ListDistinctHashCodes(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing distinct hash codes: %w", err)
+	}
+	result := make([]model.ShowtimeHashCodeRow, len(rows))
+	for i, r := range rows {
+		result[i] = model.ShowtimeHashCodeRow{
+			ShowtimeHashCode: r.ShowtimeHashCode,
+			TheaterID:        r.TheaterID,
+			MovieID:          r.MovieID,
+			TicketingDate:    r.TicketingDate,
+			ShowtimeType:     r.ShowtimeType,
+		}
+	}
+	return result, nil
+}
+
+func (s *Store) InsertReservation(ctx context.Context, r model.Reservation) (string, error) {
+	id, err := s.queries.InsertReservation(ctx, db.InsertReservationParams{
+		ID:               uuid.Must(uuid.NewV7()).String(),
+		TheaterID:        r.TheaterID,
+		MovieID:          r.MovieID,
+		ShowtimeHashCode: r.ShowtimeHashCode,
+		TicketingDate:    r.TicketingDate,
+		ShowtimeType:     r.ShowtimeType,
+		ObservedAt:       r.ObservedAt,
+		Available:        int64(r.Available),
+		Occupied:         int64(r.Occupied),
+		PriceCents:       int64(r.PriceCents),
+		Etag:             r.ETag,
+		RunID:            r.RunID,
+		OccupiedSeats:    r.OccupiedSeats,
+	})
+	if err != nil {
+		return "", fmt.Errorf("inserting reservation: %w", err)
+	}
+	return id, nil
+}
+
+func (s *Store) LatestETagByHashCode(ctx context.Context, hashCode string) (string, error) {
+	etag, err := s.queries.LatestETagByHashCode(ctx, hashCode)
+	if err != nil {
+		return "", err // caller checks for sql.ErrNoRows
+	}
+	return etag, nil
 }
 
 // --- Runs ---

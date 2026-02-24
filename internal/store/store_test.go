@@ -161,7 +161,7 @@ func TestInsertShowtimeAndRun(t *testing.T) {
 		TheaterID:        theaterID,
 		MovieID:          movieID,
 		RunID:            runID,
-		TicketingDate:    "2026-02-28T14:00",
+		TicketingDate:    "2026-02-28T19:00:00Z",
 		ShowtimeHashCode: "abc123hash",
 		ShowtimeType:     "available",
 		FilmFormat:       "Standard",

@@ -22,6 +22,23 @@ type Movie struct {
 	UpdatedAt   time.Time
 }
 
+type Reservation struct {
+	ID               string
+	TheaterID        string
+	MovieID          string
+	ShowtimeHashCode string
+	TicketingDate    string
+	ShowtimeType     string
+	ObservedAt       time.Time
+	Available        int64
+	Occupied         int64
+	PriceCents       int64
+	Etag             string
+	RunID            string
+	OccupiedSeats    string
+	CreatedAt        time.Time
+}
+
 type Run struct {
 	ID         string
 	Command    string
@@ -46,6 +63,7 @@ type Showtime struct {
 	ShowtimeType     string
 	FilmFormat       string
 	FilmFormatHeader string
+	Etag             string
 	ObservedAt       time.Time
 	CreatedAt        time.Time
 }

@@ -76,6 +76,12 @@ func TestRunShowtimesIntegration(t *testing.T) {
 	if !runtimeNull {
 		t.Error("Oscar Nominated Shorts should have NULL runtime")
 	}
+
+	// Check ticketing dates are in UTC format (ending in Z)
+	td := queryString(t, st, "SELECT ticketing_date FROM showtimes LIMIT 1")
+	if len(td) == 0 || td[len(td)-1] != 'Z' {
+		t.Errorf("ticketing_date = %q, want UTC format ending in Z", td)
+	}
 }
 
 func writeTestConfig(path, dbPath string) error {

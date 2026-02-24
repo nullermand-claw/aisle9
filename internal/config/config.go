@@ -16,10 +16,18 @@ type ShowtimesConfig struct {
 	DelayMaxMs int    `yaml:"delay_max_ms"`
 }
 
+type ReservationsConfig struct {
+	BaseURL    string `yaml:"base_url"`
+	DelayMinMs int    `yaml:"delay_min_ms"`
+	DelayMaxMs int    `yaml:"delay_max_ms"`
+	TimeoutSec int    `yaml:"timeout_sec"`
+}
+
 type Config struct {
-	Database  string          `yaml:"database"`
-	LogDir    string          `yaml:"log_dir"`
-	Showtimes ShowtimesConfig `yaml:"showtimes"`
+	Database     string             `yaml:"database"`
+	LogDir       string             `yaml:"log_dir"`
+	Showtimes    ShowtimesConfig    `yaml:"showtimes"`
+	Reservations ReservationsConfig `yaml:"reservations"`
 }
 
 func Load(path string) (*Config, error) {
@@ -37,6 +45,12 @@ func Load(path string) (*Config, error) {
 			Limit:      10000,
 			DelayMinMs: 500,
 			DelayMaxMs: 1000,
+		},
+		Reservations: ReservationsConfig{
+			BaseURL:    "https://www.fandango.com",
+			DelayMinMs: 1000,
+			DelayMaxMs: 3000,
+			TimeoutSec: 30,
 		},
 	}
 

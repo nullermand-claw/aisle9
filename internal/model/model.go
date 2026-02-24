@@ -46,8 +46,34 @@ type Showtime struct {
 	ShowtimeType     string
 	FilmFormat       string
 	FilmFormatHeader string
+	ETag             string
 	ObservedAt       time.Time
 	CreatedAt        time.Time
+}
+
+type Reservation struct {
+	ID               string
+	TheaterID        string
+	MovieID          string
+	ShowtimeHashCode string
+	TicketingDate    string
+	ShowtimeType     string
+	ObservedAt       time.Time
+	Available        int
+	Occupied         int
+	PriceCents       int
+	ETag             string
+	RunID            string
+	OccupiedSeats    string // JSON array of seat IDs
+}
+
+// ShowtimeHashCodeRow represents a distinct showtime hash code with its context.
+type ShowtimeHashCodeRow struct {
+	ShowtimeHashCode string
+	TheaterID        string
+	MovieID          string
+	TicketingDate    string
+	ShowtimeType     string
 }
 
 type Run struct {

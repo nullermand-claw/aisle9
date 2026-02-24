@@ -154,6 +154,17 @@ func TestExtractShowtimes(t *testing.T) {
 	if !foundIMAX {
 		t.Error("IMAX showtime ghi789hash not found")
 	}
+
+	// Check UTC conversion: NY theater, Feb 28 (EST = UTC-5)
+	// "2026-02-28+14:00" in NY -> "2026-02-28T19:00:00Z"
+	for _, st := range showtimes {
+		if st.ShowtimeHashCode == "abc123hash" {
+			want := "2026-02-28T19:00:00Z"
+			if st.TicketingDate != want {
+				t.Errorf("showtime abc123hash TicketingDate = %q, want %q", st.TicketingDate, want)
+			}
+		}
+	}
 }
 
 func TestNormalizeRating(t *testing.T) {

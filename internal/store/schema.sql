@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS showtimes (
     showtime_type      TEXT NOT NULL DEFAULT '',
     film_format        TEXT NOT NULL DEFAULT '',
     film_format_header TEXT NOT NULL DEFAULT '',
+    etag               TEXT NOT NULL DEFAULT '',
     observed_at        DATETIME NOT NULL,
     created_at         DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
@@ -61,3 +62,25 @@ CREATE TABLE IF NOT EXISTS showtimes (
 CREATE INDEX IF NOT EXISTS idx_showtimes_theater_movie ON showtimes(theater_id, movie_id);
 CREATE INDEX IF NOT EXISTS idx_showtimes_run ON showtimes(run_id);
 CREATE INDEX IF NOT EXISTS idx_showtimes_observed ON showtimes(observed_at);
+
+CREATE TABLE IF NOT EXISTS reservations (
+    id                 TEXT PRIMARY KEY,
+    theater_id         TEXT NOT NULL REFERENCES theaters(id),
+    movie_id           TEXT NOT NULL REFERENCES movies(id),
+    showtime_hash_code TEXT NOT NULL,
+    ticketing_date     TEXT NOT NULL,
+    showtime_type      TEXT NOT NULL DEFAULT '',
+    observed_at        DATETIME NOT NULL,
+    available          INTEGER NOT NULL,
+    occupied           INTEGER NOT NULL,
+    price_cents        INTEGER NOT NULL DEFAULT 0,
+    etag               TEXT NOT NULL DEFAULT '',
+    run_id             TEXT NOT NULL DEFAULT '',
+    occupied_seats     TEXT NOT NULL DEFAULT '',
+    created_at         DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_reservations_hash ON reservations(showtime_hash_code);
+CREATE INDEX IF NOT EXISTS idx_reservations_run ON reservations(run_id);
+CREATE INDEX IF NOT EXISTS idx_reservations_observed ON reservations(observed_at);
+CREATE INDEX IF NOT EXISTS idx_reservations_theater_movie ON reservations(theater_id, movie_id);

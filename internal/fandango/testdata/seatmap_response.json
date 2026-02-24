@@ -1,0 +1,31 @@
+{
+  "id": "VEJ0RRe3",
+  "theaterId": "9YEaGk3O",
+  "theaterName": "Regal New Roc",
+  "seats": [
+    {"id": "A1", "row": 1, "column": 1, "type": "standard", "status": "A", "areaCode": "reserved1", "areaId": "1"},
+    {"id": "A2", "row": 1, "column": 2, "type": "standard", "status": "A", "areaCode": "reserved1", "areaId": "1"},
+    {"id": "A3", "row": 1, "column": 3, "type": "standard", "status": "O", "areaCode": "", "areaId": ""},
+    {"id": "B1", "row": 2, "column": 1, "type": "standard", "status": "A", "areaCode": "reserved1", "areaId": "1"},
+    {"id": "B2", "row": 2, "column": 2, "type": "standard", "status": "O", "areaCode": "", "areaId": ""},
+    {"id": "B3", "row": 2, "column": 3, "type": "standard", "status": "A", "areaCode": "reserved1", "areaId": "1"},
+    {"id": "C1", "row": 3, "column": 1, "type": "wheelchair", "status": "A", "areaCode": "reserved1", "areaId": "1"},
+    {"id": "C2", "row": 3, "column": 2, "type": "standard", "status": "A", "areaCode": "reserved1", "areaId": "1"}
+  ],
+  "areas": [
+    {
+      "code": "reserved1",
+      "id": "1",
+      "name": "Standard",
+      "ticketInfo": [
+        {"code": "0032", "desc": "General Admission", "price": "12.99", "fee": "2.19", "reservedSeating": true},
+        {"code": "0033", "desc": "Child", "price": "9.50", "fee": "1.50", "reservedSeating": true}
+      ],
+      "isReservedSeating": true,
+      "availableSeatCount": 6,
+      "totalSeatCount": 8
+    }
+  ],
+  "totalAvailableSeatCount": 6,
+  "totalSeatCount": 8
+}
