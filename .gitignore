@@ -1,5 +1,5 @@
 aisle9
-db/
+/db/
 logs/
 *.db
 .worktrees/
