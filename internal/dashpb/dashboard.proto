@@ -1,0 +1,24 @@
+syntax = "proto3";
+
+package dashpb;
+
+option go_package = "github.com/nano-claw/aisle9/internal/dashpb";
+
+service Dashboard {
+  rpc GetRunStatus(RunStatusRequest) returns (RunStatusResponse);
+}
+
+message RunStatusRequest {
+  string run_id = 1;
+}
+
+message RunStatusResponse {
+  string run_id = 1;
+  string command = 2;
+  string status = 3;
+  int32 items_total = 4;
+  int32 items_done = 5;
+  int32 errors = 6;
+  string started_at = 7;
+  string finished_at = 8;
+}
