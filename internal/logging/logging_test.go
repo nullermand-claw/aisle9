@@ -12,24 +12,19 @@ import (
 )
 
 func TestSetupWritesJSON(t *testing.T) {
-	// Setup with no log dir (stderr only); we can't easily capture stderr,
-	// so test with a log file and verify its contents.
 	dir := t.TempDir()
-	logger, cleanup, err := Setup(Config{Level: "info", LogDir: dir})
+	logger, tw := Setup(Config{Level: "info"})
+
+	// Attach a log file via OpenRunLog
+	_, closeLog, err := OpenRunLog(tw, dir, "test", "run123")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cleanup()
+	defer closeLog()
 
 	logger.Info("test_message", "key", "value")
 
-	// Find the log file
-	entries, _ := os.ReadDir(dir)
-	if len(entries) == 0 {
-		t.Fatal("no log file created")
-	}
-
-	data, err := os.ReadFile(filepath.Join(dir, entries[0].Name()))
+	data, err := os.ReadFile(filepath.Join(dir, "test-run123.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,35 +45,45 @@ func TestSetupWritesJSON(t *testing.T) {
 	}
 }
 
-func TestSetupLogFilename(t *testing.T) {
+func TestOpenRunLogFilename(t *testing.T) {
 	dir := t.TempDir()
-	_, cleanup, err := Setup(Config{Level: "info", LogDir: dir})
+	_, tw := Setup(Config{Level: "info"})
+
+	_, closeLog, err := OpenRunLog(tw, dir, "reservations", "019c-abc")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cleanup()
+	defer closeLog()
 
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 {
 		t.Fatalf("expected 1 log file, got %d", len(entries))
 	}
 
-	name := entries[0].Name()
-	if !strings.HasPrefix(name, "aisle9-") || !strings.HasSuffix(name, ".jsonl") {
-		t.Errorf("unexpected log filename: %s", name)
+	if entries[0].Name() != "reservations-019c-abc.log" {
+		t.Errorf("unexpected log filename: %s", entries[0].Name())
 	}
 }
 
 func TestSetupNoLogDir(t *testing.T) {
-	logger, cleanup, err := Setup(Config{Level: "info", LogDir: ""})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer cleanup()
-
+	logger, tw := Setup(Config{Level: "info"})
 	if logger == nil {
 		t.Fatal("expected non-nil logger")
 	}
+	// OpenRunLog with empty dir is a no-op
+	_, closeLog, err := OpenRunLog(tw, "", "test", "run1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeLog()
+}
+
+func TestOpenRunLogNilTeeWriter(t *testing.T) {
+	_, closeLog, err := OpenRunLog(nil, "/tmp", "test", "run1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeLog() // should be a noop
 }
 
 func TestParseLevelDebug(t *testing.T) {
@@ -109,23 +114,48 @@ func TestParseLevelDefaultsToInfo(t *testing.T) {
 
 func TestSetupDebugLevelFilters(t *testing.T) {
 	dir := t.TempDir()
+	logger, tw := Setup(Config{Level: "info"})
 
-	// Setup with INFO level — DEBUG messages should be suppressed
-	logger, cleanup, err := Setup(Config{Level: "info", LogDir: dir})
+	_, closeLog, err := OpenRunLog(tw, dir, "test", "filter-run")
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	logger.Debug("should_be_filtered")
 	logger.Info("should_appear")
-	cleanup()
+	closeLog()
 
-	entries, _ := os.ReadDir(dir)
-	data, _ := os.ReadFile(filepath.Join(dir, entries[0].Name()))
-
+	data, _ := os.ReadFile(filepath.Join(dir, "test-filter-run.log"))
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(lines) != 1 {
 		t.Errorf("expected 1 log line (DEBUG filtered), got %d: %s", len(lines), string(data))
+	}
+}
+
+func TestTeeWriterLateAttach(t *testing.T) {
+	dir := t.TempDir()
+	logger, tw := Setup(Config{Level: "info"})
+
+	// Log before file attached — should not appear in file
+	logger.Info("before_file")
+
+	_, closeLog, err := OpenRunLog(tw, dir, "test", "late")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Log after file attached — should appear
+	logger.Info("after_file")
+	closeLog()
+
+	data, _ := os.ReadFile(filepath.Join(dir, "test-late.log"))
+	content := string(data)
+
+	if strings.Contains(content, "before_file") {
+		t.Error("log file should not contain messages from before file was attached")
+	}
+	if !strings.Contains(content, "after_file") {
+		t.Error("log file should contain messages from after file was attached")
 	}
 }
 
@@ -143,5 +173,22 @@ func TestFromContextFallback(t *testing.T) {
 	got := FromContext(context.Background())
 	if got == nil {
 		t.Error("FromContext returned nil for empty context")
+	}
+}
+
+func TestTeeWriterContextRoundTrip(t *testing.T) {
+	_, tw := Setup(Config{Level: "info"})
+	ctx := WithTeeWriter(context.Background(), tw)
+
+	got := TeeWriterFromContext(ctx)
+	if got != tw {
+		t.Error("TeeWriterFromContext did not return the TeeWriter set by WithTeeWriter")
+	}
+}
+
+func TestTeeWriterFromContextFallback(t *testing.T) {
+	got := TeeWriterFromContext(context.Background())
+	if got != nil {
+		t.Error("TeeWriterFromContext should return nil for empty context")
 	}
 }

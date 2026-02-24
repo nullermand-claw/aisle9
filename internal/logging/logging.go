@@ -7,45 +7,73 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
+	"sync"
 )
 
 // Config holds logger configuration.
 type Config struct {
-	Level  string // "debug", "info", "warn", "error"
-	LogDir string // directory for log files; empty disables file logging
+	Level string // "debug", "info", "warn", "error"
 }
 
-// Setup creates a JSON logger that writes to stderr and optionally a log file.
-// Returns the logger and a cleanup function that closes the log file.
-func Setup(cfg Config) (*slog.Logger, func(), error) {
-	level := parseLevel(cfg.Level)
+// TeeWriter is an io.Writer that fans out writes to multiple writers.
+// Writers can be added after creation so the log file can be attached
+// once the run ID is known.
+type TeeWriter struct {
+	mu      sync.Mutex
+	writers []io.Writer
+}
+
+func (tw *TeeWriter) Write(p []byte) (n int, err error) {
+	tw.mu.Lock()
+	defer tw.mu.Unlock()
+	for _, w := range tw.writers {
+		if _, err = w.Write(p); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
+}
+
+// AddWriter appends w so all subsequent log output also goes to it.
+func (tw *TeeWriter) AddWriter(w io.Writer) {
+	tw.mu.Lock()
+	defer tw.mu.Unlock()
+	tw.writers = append(tw.writers, w)
+}
+
+// Setup creates a JSON logger that writes to stderr.
+// Returns the logger and a TeeWriter that commands can attach a log file to.
+func Setup(cfg Config) (*slog.Logger, *TeeWriter) {
+	tw := &TeeWriter{writers: []io.Writer{os.Stderr}}
+	handler := slog.NewJSONHandler(tw, &slog.HandlerOptions{
+		Level: parseLevel(cfg.Level),
+	})
+	return slog.New(handler), tw
+}
+
+// OpenRunLog opens a log file named <command>-<runID>.log in logDir and
+// attaches it to the TeeWriter. Returns the log file path, a cleanup func
+// that closes the file, and any error.
+func OpenRunLog(tw *TeeWriter, logDir, command, runID string) (string, func(), error) {
 	noop := func() {}
-
-	var w io.Writer = os.Stderr
-
-	if cfg.LogDir != "" {
-		if err := os.MkdirAll(cfg.LogDir, 0755); err != nil {
-			return nil, noop, fmt.Errorf("creating log dir: %w", err)
-		}
-
-		filename := fmt.Sprintf("aisle9-%s.jsonl", time.Now().UTC().Format("20060102-150405"))
-		path := filepath.Join(cfg.LogDir, filename)
-
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-		if err != nil {
-			return nil, noop, fmt.Errorf("opening log file: %w", err)
-		}
-
-		w = io.MultiWriter(os.Stderr, f)
-		noop = func() { f.Close() }
+	if tw == nil || logDir == "" {
+		return "", noop, nil
 	}
 
-	handler := slog.NewJSONHandler(w, &slog.HandlerOptions{
-		Level: level,
-	})
+	if err := os.MkdirAll(logDir, 0755); err != nil {
+		return "", noop, fmt.Errorf("creating log dir: %w", err)
+	}
 
-	return slog.New(handler), noop, nil
+	filename := fmt.Sprintf("%s-%s.log", command, runID)
+	path := filepath.Join(logDir, filename)
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return "", noop, fmt.Errorf("opening log file: %w", err)
+	}
+
+	tw.AddWriter(f)
+	return path, func() { f.Close() }, nil
 }
 
 // parseLevel maps a string to a slog.Level. Defaults to INFO.

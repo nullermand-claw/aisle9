@@ -4,8 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/nano-claw/aisle9/internal/config"
@@ -25,23 +29,24 @@ type writeResult struct {
 
 func ShowtimesCmd() *cobra.Command {
 	var filePath string
+	var baseURL string
 
 	cmd := &cobra.Command{
 		Use:   "showtimes",
 		Short: "Collect showtime data from Fandango",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfgPath, _ := cmd.Root().PersistentFlags().GetString("config")
-			return runShowtimes(cmd.Context(), cfgPath, filePath)
+			return runShowtimes(cmd.Context(), cfgPath, filePath, baseURL)
 		},
 	}
 
-	cmd.Flags().StringVar(&filePath, "file", "", "path to local JSON file (required)")
-	cmd.MarkFlagRequired("file")
+	cmd.Flags().StringVar(&filePath, "file", "", "path to local JSON file (skip HTTP)")
+	cmd.Flags().StringVar(&baseURL, "base-url", "", "override base URL (e.g. http://localhost:8080)")
 
 	return cmd
 }
 
-func runShowtimes(ctx context.Context, cfgPath, filePath string) error {
+func runShowtimes(ctx context.Context, cfgPath, filePath, baseURLOverride string) error {
 	logger := logging.FromContext(ctx)
 	runStart := time.Now()
 
@@ -51,9 +56,15 @@ func runShowtimes(ctx context.Context, cfgPath, filePath string) error {
 		return fmt.Errorf("loading config: %w", err)
 	}
 
+	scfg := cfg.Showtimes
+	if baseURLOverride != "" {
+		scfg.BaseURL = baseURLOverride
+	}
+
 	logger.Info("run_config",
 		"command", "showtimes",
 		"database", cfg.Database,
+		"base_url", scfg.BaseURL,
 		"file", filePath,
 	)
 
@@ -65,18 +76,41 @@ func runShowtimes(ctx context.Context, cfgPath, filePath string) error {
 	defer st.Close()
 
 	// Start a run
-	argsJSON, _ := json.Marshal(map[string]string{"file": filePath})
+	argsJSON, _ := json.Marshal(map[string]string{"file": filePath, "base_url": scfg.BaseURL})
 	runID, err := st.StartRun(ctx, "showtimes", string(argsJSON))
 	if err != nil {
 		return fmt.Errorf("starting run: %w", err)
 	}
+
+	// Attach log file now that we have the run ID
+	if tw := logging.TeeWriterFromContext(ctx); tw != nil {
+		logPath, closeLog, err := logging.OpenRunLog(tw, cfg.LogDir, "showtimes", runID)
+		if err != nil {
+			logger.Error("open_run_log_failed", "err", err)
+		} else {
+			defer closeLog()
+			if logPath != "" {
+				fmt.Fprintf(os.Stderr, "aisle9: logging to %s\n", logPath)
+			}
+		}
+	}
+
 	logger.Info("run_started", "run_id", runID)
 
-	// Read JSON file
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		st.FailRun(ctx, runID, 0, 1)
-		return fmt.Errorf("reading file: %w", err)
+	// Get showtime data from file or HTTP
+	var data []byte
+	if filePath != "" {
+		data, err = os.ReadFile(filePath)
+		if err != nil {
+			st.FailRun(ctx, runID, 0, 1)
+			return fmt.Errorf("reading file: %w", err)
+		}
+	} else {
+		data, err = fetchShowtimes(ctx, scfg, logger)
+		if err != nil {
+			st.FailRun(ctx, runID, 0, 1)
+			return fmt.Errorf("fetching showtimes: %w", err)
+		}
 	}
 
 	// Parse response
@@ -123,6 +157,58 @@ func runShowtimes(ctx context.Context, cfgPath, filePath string) error {
 
 	logger.Info("run_complete", "run_id", runID, "total_elapsed", time.Since(runStart).String())
 	return nil
+}
+
+// fetchShowtimes fetches showtime data via HTTP from the configured base URL.
+func fetchShowtimes(ctx context.Context, scfg config.ShowtimesConfig, logger *slog.Logger) ([]byte, error) {
+	u, err := url.Parse(scfg.BaseURL + "/napi/showtimes")
+	if err != nil {
+		return nil, fmt.Errorf("parsing URL: %w", err)
+	}
+	q := u.Query()
+	q.Set("near", scfg.ZipCode)
+	if scfg.Date != "" {
+		q.Set("date", scfg.Date)
+	}
+	q.Set("limit", strconv.Itoa(scfg.Limit))
+	u.RawQuery = q.Encode()
+
+	logger.Info("fetching_showtimes", "url", u.String())
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+
+	start := time.Now()
+	resp, err := http.DefaultClient.Do(req)
+	elapsed := time.Since(start)
+	if err != nil {
+		return nil, fmt.Errorf("HTTP request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		logger.Error("showtimes_fetch_failed",
+			"status", resp.StatusCode,
+			"elapsed", elapsed.String(),
+		)
+		return nil, fmt.Errorf("unexpected status %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("reading response body: %w", err)
+	}
+
+	logger.Info("showtimes_fetched",
+		"status", resp.StatusCode,
+		"body_bytes", len(body),
+		"elapsed", elapsed.String(),
+	)
+
+	return body, nil
 }
 
 func writeData(ctx context.Context, st *store.Store, runID string, results <-chan writeResult, logger *slog.Logger) error {

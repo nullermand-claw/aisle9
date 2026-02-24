@@ -9,11 +9,11 @@ import (
 )
 
 func NewRoot(version string) *cobra.Command {
-	var cleanup func()
-
 	root := &cobra.Command{
-		Use:   "aisle9",
-		Short: "Track movie showtime data over time",
+		Use:           "aisle9",
+		Short:         "Track movie showtime data over time",
+		SilenceErrors: true,
+		SilenceUsage:  true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			// Skip logger setup for version subcommand
 			if cmd.Name() == "version" {
@@ -26,27 +26,25 @@ func NewRoot(version string) *cobra.Command {
 				return err
 			}
 
-			logger, cl, err := logging.Setup(logging.Config{
-				Level:  cfg.LogLevel,
-				LogDir: cfg.LogDir,
-			})
-			if err != nil {
-				return err
+			logLevel := cfg.LogLevel
+			if verbose, _ := cmd.Root().PersistentFlags().GetBool("verbose"); verbose {
+				logLevel = "debug"
 			}
-			cleanup = cl
+
+			logger, tw := logging.Setup(logging.Config{
+				Level: logLevel,
+			})
 
 			slog.SetDefault(logger)
-			cmd.SetContext(logging.WithLogger(cmd.Context(), logger))
+			ctx := logging.WithLogger(cmd.Context(), logger)
+			ctx = logging.WithTeeWriter(ctx, tw)
+			cmd.SetContext(ctx)
 			return nil
-		},
-		PersistentPostRun: func(cmd *cobra.Command, args []string) {
-			if cleanup != nil {
-				cleanup()
-			}
 		},
 	}
 
 	root.PersistentFlags().StringP("config", "c", "config.yaml", "config file path")
+	root.PersistentFlags().BoolP("verbose", "v", false, "enable DEBUG logging")
 
 	root.AddCommand(&cobra.Command{
 		Use:   "version",

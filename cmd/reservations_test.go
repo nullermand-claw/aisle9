@@ -114,7 +114,7 @@ func TestRunReservationsIntegration(t *testing.T) {
 	}
 
 	// Run reservations command (no file — uses HTTP)
-	if err := runReservations(ctx, cfgPath, ""); err != nil {
+	if err := runReservations(ctx, cfgPath, "", ""); err != nil {
 		t.Fatalf("runReservations: %v", err)
 	}
 
@@ -161,7 +161,7 @@ func TestRunReservationsIntegration(t *testing.T) {
 	}
 
 	// Run again — should get 304 for all, no new reservation rows
-	if err := runReservations(ctx, cfgPath, ""); err != nil {
+	if err := runReservations(ctx, cfgPath, "", ""); err != nil {
 		t.Fatalf("second runReservations: %v", err)
 	}
 
@@ -185,7 +185,7 @@ func TestRunReservationsFromFile(t *testing.T) {
 
 	fixturePath := filepath.Join("..", "internal", "fandango", "testdata", "seatmap_response.json")
 
-	if err := runReservations(ctx, cfgPath, fixturePath); err != nil {
+	if err := runReservations(ctx, cfgPath, fixturePath, ""); err != nil {
 		t.Fatalf("runReservations --file: %v", err)
 	}
 
@@ -245,7 +245,7 @@ func TestRunReservationsNoHashCodes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := runReservations(context.Background(), cfgPath, ""); err != nil {
+	if err := runReservations(context.Background(), cfgPath, "", ""); err != nil {
 		t.Fatalf("runReservations with no data: %v", err)
 	}
 }

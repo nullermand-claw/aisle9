@@ -23,7 +23,7 @@ func TestRunShowtimesIntegration(t *testing.T) {
 	fixturePath := filepath.Join("..", "internal", "fandango", "testdata", "showtimes_response.json")
 
 	// Run the command
-	if err := runShowtimes(context.Background(), cfgPath, fixturePath); err != nil {
+	if err := runShowtimes(context.Background(), cfgPath, fixturePath, ""); err != nil {
 		t.Fatalf("runShowtimes: %v", err)
 	}
 

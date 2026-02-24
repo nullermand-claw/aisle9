@@ -26,22 +26,24 @@ type reservationResult struct {
 
 func ReservationsCmd() *cobra.Command {
 	var filePath string
+	var baseURL string
 
 	cmd := &cobra.Command{
 		Use:   "reservations",
 		Short: "Scan seatmaps to track reservation data",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfgPath, _ := cmd.Root().PersistentFlags().GetString("config")
-			return runReservations(cmd.Context(), cfgPath, filePath)
+			return runReservations(cmd.Context(), cfgPath, filePath, baseURL)
 		},
 	}
 
 	cmd.Flags().StringVar(&filePath, "file", "", "path to local seatmap JSON file (skips HTTP)")
+	cmd.Flags().StringVar(&baseURL, "base-url", "", "override base URL (e.g. http://localhost:8080)")
 
 	return cmd
 }
 
-func runReservations(ctx context.Context, cfgPath, filePath string) error {
+func runReservations(ctx context.Context, cfgPath, filePath, baseURLOverride string) error {
 	logger := logging.FromContext(ctx)
 	runStart := time.Now()
 
@@ -51,6 +53,9 @@ func runReservations(ctx context.Context, cfgPath, filePath string) error {
 	}
 
 	rcfg := cfg.Reservations
+	if baseURLOverride != "" {
+		rcfg.BaseURL = baseURLOverride
+	}
 	logger.Info("run_config",
 		"command", "reservations",
 		"database", cfg.Database,
@@ -71,6 +76,20 @@ func runReservations(ctx context.Context, cfgPath, filePath string) error {
 	if err != nil {
 		return fmt.Errorf("starting run: %w", err)
 	}
+
+	// Attach log file now that we have the run ID
+	if tw := logging.TeeWriterFromContext(ctx); tw != nil {
+		logPath, closeLog, err := logging.OpenRunLog(tw, cfg.LogDir, "reservations", runID)
+		if err != nil {
+			logger.Error("open_run_log_failed", "err", err)
+		} else {
+			defer closeLog()
+			if logPath != "" {
+				fmt.Fprintf(os.Stderr, "aisle9: logging to %s\n", logPath)
+			}
+		}
+	}
+
 	logger.Info("run_started", "run_id", runID)
 
 	// Get distinct hash codes from showtimes
