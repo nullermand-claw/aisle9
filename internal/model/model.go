@@ -76,6 +76,18 @@ type ShowtimeHashCodeRow struct {
 	ShowtimeType     string
 }
 
+type QueueItem struct {
+	ID               string
+	RunID            string
+	ShowtimeHashCode string
+	TheaterID        string
+	MovieID          string
+	TicketingDate    string
+	ShowtimeType     string
+	ETag             string
+	Status           string
+}
+
 type Run struct {
 	ID         string
 	Command    string

@@ -66,3 +66,43 @@ func (q *Queries) LatestETagByHashCode(ctx context.Context, showtimeHashCode str
 	err := row.Scan(&etag)
 	return etag, err
 }
+
+const latestReservationByHashCode = `-- name: LatestReservationByHashCode :one
+SELECT theater_id, movie_id, showtime_hash_code, ticketing_date, showtime_type,
+       available, occupied, price_cents, etag, occupied_seats
+FROM reservations
+WHERE showtime_hash_code = ?
+ORDER BY observed_at DESC
+LIMIT 1
+`
+
+type LatestReservationByHashCodeRow struct {
+	TheaterID        string
+	MovieID          string
+	ShowtimeHashCode string
+	TicketingDate    string
+	ShowtimeType     string
+	Available        int64
+	Occupied         int64
+	PriceCents       int64
+	Etag             string
+	OccupiedSeats    string
+}
+
+func (q *Queries) LatestReservationByHashCode(ctx context.Context, showtimeHashCode string) (LatestReservationByHashCodeRow, error) {
+	row := q.db.QueryRowContext(ctx, latestReservationByHashCode, showtimeHashCode)
+	var i LatestReservationByHashCodeRow
+	err := row.Scan(
+		&i.TheaterID,
+		&i.MovieID,
+		&i.ShowtimeHashCode,
+		&i.TicketingDate,
+		&i.ShowtimeType,
+		&i.Available,
+		&i.Occupied,
+		&i.PriceCents,
+		&i.Etag,
+		&i.OccupiedSeats,
+	)
+	return i, err
+}

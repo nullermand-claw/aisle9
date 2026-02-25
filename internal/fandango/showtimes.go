@@ -82,6 +82,7 @@ type ExtractedTheater struct {
 	Address    string
 	City       string
 	State      string
+	ZipCode    string
 	Latitude   float64
 	Longitude  float64
 	IsOpen     bool
@@ -136,6 +137,7 @@ func ExtractTheaters(resp *ShowtimesResponse) []ExtractedTheater {
 			Address:    t.Address1,
 			City:       t.City,
 			State:      t.State,
+			ZipCode:    t.Zip,
 			Latitude:   t.Geo.Latitude,
 			Longitude:  t.Geo.Longitude,
 			IsOpen:     !t.IsTemporarilyClosed,

@@ -52,11 +52,12 @@ func TestFetchSeatMap200(t *testing.T) {
 
 func TestFetchSeatMap304(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("If-None-Match") == `"etag-v1"` {
-			w.WriteHeader(http.StatusNotModified)
+		// HEAD check: return matching ETag so client skips the GET.
+		if r.Method == http.MethodHead {
+			w.Header().Set("ETag", `"etag-v1"`)
 			return
 		}
-		t.Error("expected If-None-Match header")
+		t.Error("expected HEAD to short-circuit, but got GET")
 	}))
 	defer srv.Close()
 
@@ -66,7 +67,7 @@ func TestFetchSeatMap304(t *testing.T) {
 		t.Fatal(err)
 	}
 	if resp != nil {
-		t.Error("expected nil response on 304")
+		t.Error("expected nil response on ETag match")
 	}
 	if etag != `"etag-v1"` {
 		t.Errorf("etag = %q, want %q", etag, `"etag-v1"`)
@@ -152,7 +153,7 @@ func TestRandSleepNoDelay(t *testing.T) {
 }
 
 func TestRandSleepContextCancel(t *testing.T) {
-	client := NewClient("http://example.com", 5*time.Second, 5*time.Second, 10*time.Second, nil)
+	client := NewClient("http://example.com", 5*time.Second, 5000, 10000, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	start := time.Now()

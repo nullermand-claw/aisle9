@@ -15,8 +15,8 @@ func NewRoot(version string) *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			// Skip logger setup for version subcommand
-			if cmd.Name() == "version" {
+			// Skip logger setup for commands that don't need config
+			if cmd.Name() == "version" || cmd.Name() == "ctl" {
 				return nil
 			}
 
@@ -54,6 +54,7 @@ func NewRoot(version string) *cobra.Command {
 
 	root.AddCommand(ShowtimesCmd())
 	root.AddCommand(ReservationsCmd())
+	root.AddCommand(CtlCmd())
 
 	return root
 }

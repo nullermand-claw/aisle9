@@ -114,7 +114,7 @@ func TestRunReservationsIntegration(t *testing.T) {
 	}
 
 	// Run reservations command (no file — uses HTTP)
-	if err := runReservations(ctx, cfgPath, "", ""); err != nil {
+	if err := runReservations(ctx, cfgPath, "", "", 0, false, ""); err != nil {
 		t.Fatalf("runReservations: %v", err)
 	}
 
@@ -155,20 +155,33 @@ func TestRunReservationsIntegration(t *testing.T) {
 	}
 
 	// Verify run completed
-	runStatus := queryString(t, st, "SELECT status FROM runs WHERE command = 'reservations'")
+	runStatus := queryString(t, st, "SELECT status FROM runs WHERE command = 'reservations' ORDER BY started_at DESC LIMIT 1")
 	if runStatus != "completed" {
 		t.Errorf("run status = %q, want %q", runStatus, "completed")
 	}
 
-	// Run again — should get 304 for all, no new reservation rows
-	if err := runReservations(ctx, cfgPath, "", ""); err != nil {
+	// Verify queue items all completed
+	pendingQ := queryCount(t, st, "SELECT COUNT(*) FROM reservations_q WHERE status != 'completed'")
+	if pendingQ != 0 {
+		t.Errorf("non-completed queue items = %d, want 0", pendingQ)
+	}
+
+	// Run again — ETag unchanged, but should still copy previous observations
+	if err := runReservations(ctx, cfgPath, "", "", 0, false, ""); err != nil {
 		t.Fatalf("second runReservations: %v", err)
 	}
 
-	// Still 2 reservations (304 means no new rows)
+	// 4 reservations: 2 original + 2 copied observations
 	resCount2 := queryCount(t, st, "SELECT COUNT(*) FROM reservations")
-	if resCount2 != 2 {
-		t.Errorf("after re-run: reservations = %d, want 2", resCount2)
+	if resCount2 != 4 {
+		t.Errorf("after re-run: reservations = %d, want 4", resCount2)
+	}
+
+	// Copied rows should have the new run_id
+	newRunID := queryString(t, st, "SELECT id FROM runs WHERE command = 'reservations' ORDER BY started_at DESC LIMIT 1")
+	copiedCount := queryCount(t, st, "SELECT COUNT(*) FROM reservations WHERE run_id = '"+newRunID+"'")
+	if copiedCount != 2 {
+		t.Errorf("copied reservations for new run = %d, want 2", copiedCount)
 	}
 }
 
@@ -185,7 +198,7 @@ func TestRunReservationsFromFile(t *testing.T) {
 
 	fixturePath := filepath.Join("..", "internal", "fandango", "testdata", "seatmap_response.json")
 
-	if err := runReservations(ctx, cfgPath, fixturePath, ""); err != nil {
+	if err := runReservations(ctx, cfgPath, fixturePath, "", 0, false, ""); err != nil {
 		t.Fatalf("runReservations --file: %v", err)
 	}
 
@@ -224,7 +237,7 @@ func TestRunReservationsFromFile(t *testing.T) {
 	}
 
 	// Run completed
-	runStatus := queryString(t, st, "SELECT status FROM runs WHERE command = 'reservations'")
+	runStatus := queryString(t, st, "SELECT status FROM runs WHERE command = 'reservations' ORDER BY started_at DESC LIMIT 1")
 	if runStatus != "completed" {
 		t.Errorf("run status = %q, want %q", runStatus, "completed")
 	}
@@ -245,8 +258,146 @@ func TestRunReservationsNoHashCodes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := runReservations(context.Background(), cfgPath, "", ""); err != nil {
+	if err := runReservations(context.Background(), cfgPath, "", "", 0, false, ""); err != nil {
 		t.Fatalf("runReservations with no data: %v", err)
+	}
+}
+
+func TestRunReservationsResume(t *testing.T) {
+	dir := t.TempDir()
+	_, dbPath := seedShowtimes(t, dir)
+	ctx := context.Background()
+
+	// Set up httptest server with seatmap fixture
+	fixture, err := os.ReadFile(filepath.Join("..", "internal", "fandango", "testdata", "seatmap_response.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("ETag", `"etag-resume"`)
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(fixture)
+	}))
+	defer srv.Close()
+
+	cfgPath := filepath.Join(dir, "config.yaml")
+	cfgContent := "database: " + dbPath + "\nlog_dir: /tmp/aisle9-test-logs\n" +
+		"reservations:\n" +
+		"  base_url: " + srv.URL + "\n" +
+		"  delay_min_ms: 0\n" +
+		"  delay_max_ms: 0\n" +
+		"  timeout_sec: 5\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an incomplete run: start a run, populate queue, mark one item as working (stuck)
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runID, err := st.StartRun(ctx, "reservations", `{}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	queueSize, err := st.PopulateQueue(ctx, runID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queueSize != 2 {
+		t.Fatalf("queue size = %d, want 2", queueSize)
+	}
+
+	// Mark one item as "working" (simulates interrupted worker)
+	items, err := st.ListPendingQueueItems(ctx, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateQueueItemStatus(ctx, items[0].ID, "working"); err != nil {
+		t.Fatal(err)
+	}
+	// Mark the other as "completed" (already done)
+	if err := st.UpdateQueueItemStatus(ctx, items[1].ID, "completed"); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	// Resume — should reset "working" to "pending" and process only 1 item
+	if err := runReservations(ctx, cfgPath, "", "", 0, true, ""); err != nil {
+		t.Fatalf("runReservations --resume: %v", err)
+	}
+
+	st, err = store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Should have exactly 1 new reservation (only the previously-working item)
+	resCount := queryCount(t, st, "SELECT COUNT(*) FROM reservations")
+	if resCount != 1 {
+		t.Errorf("reservations = %d, want 1", resCount)
+	}
+
+	// All queue items should be completed now
+	pendingQ := queryCount(t, st, "SELECT COUNT(*) FROM reservations_q WHERE status != 'completed'")
+	if pendingQ != 0 {
+		t.Errorf("non-completed queue items = %d, want 0", pendingQ)
+	}
+
+	// Run should be completed
+	runStatus := queryString(t, st, "SELECT status FROM runs WHERE id = '"+runID+"'")
+	if runStatus != "completed" {
+		t.Errorf("run status = %q, want %q", runStatus, "completed")
+	}
+}
+
+func TestRunReservationsResumeNoIncompleteRun(t *testing.T) {
+	dir := t.TempDir()
+	_, dbPath := seedShowtimes(t, dir)
+	ctx := context.Background()
+
+	// Set up httptest server
+	fixture, err := os.ReadFile(filepath.Join("..", "internal", "fandango", "testdata", "seatmap_response.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(fixture)
+	}))
+	defer srv.Close()
+
+	cfgPath := filepath.Join(dir, "config.yaml")
+	cfgContent := "database: " + dbPath + "\nlog_dir: /tmp/aisle9-test-logs\n" +
+		"reservations:\n" +
+		"  base_url: " + srv.URL + "\n" +
+		"  delay_min_ms: 0\n" +
+		"  delay_max_ms: 0\n" +
+		"  timeout_sec: 5\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Resume with no incomplete run — should start a fresh run
+	if err := runReservations(ctx, cfgPath, "", "", 0, true, ""); err != nil {
+		t.Fatalf("runReservations --resume (no incomplete): %v", err)
+	}
+
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Should have processed both hash codes
+	resCount := queryCount(t, st, "SELECT COUNT(*) FROM reservations")
+	if resCount != 2 {
+		t.Errorf("reservations = %d, want 2", resCount)
 	}
 }
 

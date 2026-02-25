@@ -17,6 +17,8 @@ type SeatMapResponse struct {
 
 type Seat struct {
 	ID     flexString `json:"id"`
+	Row    int        `json:"row"`
+	Column int        `json:"column"`
 	Status flexString `json:"status"` // "A" = available, "O" = occupied
 }
 
@@ -37,7 +39,7 @@ type TicketInfo struct {
 type SeatInfo struct {
 	Available     int
 	Occupied      int
-	OccupiedSeats []string // list of occupied seat IDs
+	OccupiedSeats [][2]int // list of occupied seats as [row, column] pairs
 }
 
 // AvailableCount returns the number of available seats,
@@ -66,15 +68,15 @@ func (r *SeatMapResponse) OccupiedCount() int {
 	return count
 }
 
-// OccupiedSeatIDs returns the IDs of all occupied seats.
-func (r *SeatMapResponse) OccupiedSeatIDs() []string {
-	var ids []string
+// OccupiedSeatPositions returns the [row, column] pairs of all occupied seats.
+func (r *SeatMapResponse) OccupiedSeatPositions() [][2]int {
+	var seats [][2]int
 	for _, seat := range r.Seats {
 		if strings.EqualFold(seat.Status.String(), "O") {
-			ids = append(ids, seat.ID.String())
+			seats = append(seats, [2]int{seat.Row, seat.Column})
 		}
 	}
-	return ids
+	return seats
 }
 
 // BestPriceCents returns the lowest ticket price in cents. Returns 0 if no pricing.
@@ -97,7 +99,7 @@ func (r *SeatMapResponse) BestPriceCents() int {
 // SeatCounts returns an aggregated SeatInfo in a single pass over the seats.
 func (r *SeatMapResponse) SeatCounts() SeatInfo {
 	var available, occupied int
-	var occupiedIDs []string
+	var occupiedSeats [][2]int
 
 	for _, seat := range r.Seats {
 		s := seat.Status.String()
@@ -106,7 +108,7 @@ func (r *SeatMapResponse) SeatCounts() SeatInfo {
 			available++
 		case strings.EqualFold(s, "O"):
 			occupied++
-			occupiedIDs = append(occupiedIDs, seat.ID.String())
+			occupiedSeats = append(occupiedSeats, [2]int{seat.Row, seat.Column})
 		}
 	}
 
@@ -118,7 +120,7 @@ func (r *SeatMapResponse) SeatCounts() SeatInfo {
 	return SeatInfo{
 		Available:     available,
 		Occupied:      occupied,
-		OccupiedSeats: occupiedIDs,
+		OccupiedSeats: occupiedSeats,
 	}
 }
 

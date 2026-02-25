@@ -36,7 +36,20 @@ type Reservation struct {
 	Etag             string
 	RunID            string
 	OccupiedSeats    string
+}
+
+type ReservationsQ struct {
+	ID               string
+	RunID            string
+	ShowtimeHashCode string
+	TheaterID        string
+	MovieID          string
+	TicketingDate    string
+	ShowtimeType     string
+	Etag             string
+	Status           string
 	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 type Run struct {

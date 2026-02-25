@@ -8,40 +8,79 @@ import (
 	"math/rand"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 // Client fetches seatmap data from Fandango with ETag support.
 type Client struct {
-	BaseURL    string
-	HTTPClient *http.Client
-	DelayMin   time.Duration
-	DelayMax   time.Duration
-	Logger     *slog.Logger
+	BaseURL      string
+	HTTPClient   *http.Client
+	Logger       *slog.Logger
+	delayMinMs   atomic.Int32
+	delayMaxMs   atomic.Int32
+	BytesFetched atomic.Int64
 }
 
 // NewClient creates a Client with the given settings.
-func NewClient(baseURL string, timeout, delayMin, delayMax time.Duration, logger *slog.Logger) *Client {
+// Delay parameters are in milliseconds.
+func NewClient(baseURL string, timeout time.Duration, delayMinMs, delayMaxMs int, logger *slog.Logger) *Client {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Client{
+	c := &Client{
 		BaseURL: baseURL,
 		HTTPClient: &http.Client{
 			Timeout: timeout,
 		},
-		DelayMin: delayMin,
-		DelayMax: delayMax,
-		Logger:   logger,
+		Logger: logger,
 	}
+	c.delayMinMs.Store(int32(delayMinMs))
+	c.delayMaxMs.Store(int32(delayMaxMs))
+	return c
+}
+
+// SetDelays updates the random sleep bounds (milliseconds) atomically.
+func (c *Client) SetDelays(min, max int) {
+	c.delayMinMs.Store(int32(min))
+	c.delayMaxMs.Store(int32(max))
+}
+
+// Delays returns the current random sleep bounds (milliseconds).
+func (c *Client) Delays() (min, max int) {
+	return int(c.delayMinMs.Load()), int(c.delayMaxMs.Load())
 }
 
 // FetchSeatMap fetches the seatmap for a showtime hash code.
-// If etag is non-empty, sends If-None-Match header.
-// Returns (nil, etag, nil) on 304 Not Modified.
-// Returns (response, newEtag, nil) on 200 OK.
+// If etag is non-empty, a HEAD request checks whether the ETag changed first.
+// Returns (nil, etag, nil) if the content is unchanged.
+// Returns (response, newEtag, nil) on 200 OK with new content.
 func (c *Client) FetchSeatMap(ctx context.Context, hashCode, etag string) (*SeatMapResponse, string, error) {
 	url := c.BaseURL + "/napi/seatMap/" + hashCode
+
+	// HEAD check: skip the full GET if ETag hasn't changed.
+	if etag != "" {
+		headETag, err := c.headETag(ctx, url)
+		if err != nil {
+			c.Logger.LogAttrs(ctx, slog.LevelDebug, "head_check_failed",
+				slog.String("hash_code", hashCode),
+				slog.String("error", err.Error()),
+			)
+			// Fall through to full GET on HEAD failure.
+		} else if headETag == etag {
+			c.Logger.LogAttrs(ctx, slog.LevelDebug, "head_etag_match",
+				slog.String("hash_code", hashCode),
+				slog.String("etag", etag),
+			)
+			return nil, etag, nil
+		} else {
+			c.Logger.LogAttrs(ctx, slog.LevelDebug, "head_etag_changed",
+				slog.String("hash_code", hashCode),
+				slog.String("old_etag", etag),
+				slog.String("new_etag", headETag),
+			)
+		}
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -50,10 +89,6 @@ func (c *Client) FetchSeatMap(ctx context.Context, hashCode, etag string) (*Seat
 
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Referer", c.BaseURL+"/")
-
-	if etag != "" {
-		req.Header.Set("If-None-Match", etag)
-	}
 
 	c.Logger.LogAttrs(ctx, slog.LevelDebug, "http_request",
 		slog.String("hash_code", hashCode),
@@ -140,6 +175,7 @@ func (c *Client) FetchSeatMap(ctx context.Context, hashCode, etag string) (*Seat
 	if err != nil {
 		return nil, "", fmt.Errorf("reading seatmap body: %w", err)
 	}
+	c.BytesFetched.Add(int64(len(body)))
 
 	c.Logger.LogAttrs(ctx, slog.LevelDebug, "http_body",
 		slog.String("hash_code", hashCode),
@@ -161,21 +197,45 @@ func (c *Client) FetchSeatMap(ctx context.Context, hashCode, etag string) (*Seat
 	return seatmap, newETag, nil
 }
 
-// RandSleep sleeps for a random duration between DelayMin and DelayMax.
-// Returns early if the context is cancelled.
+// headETag sends a HEAD request and returns the ETag header value.
+func (c *Client) headETag(ctx context.Context, url string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodHead, url, nil)
+	if err != nil {
+		return "", fmt.Errorf("creating HEAD request: %w", err)
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Referer", c.BaseURL+"/")
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("HEAD request: %w", err)
+	}
+	resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HEAD status %d", resp.StatusCode)
+	}
+	return resp.Header.Get("ETag"), nil
+}
+
+// RandSleep sleeps for a random duration between delayMin and delayMax,
+// or returns early if the context is cancelled.
 func (c *Client) RandSleep(ctx context.Context) {
-	if c.DelayMin <= 0 && c.DelayMax <= 0 {
+	mn := int(c.delayMinMs.Load())
+	mx := int(c.delayMaxMs.Load())
+	if mn <= 0 {
 		return
 	}
-	d := c.DelayMin
-	if diff := c.DelayMax - c.DelayMin; diff > 0 {
-		d += time.Duration(rand.Int63n(int64(diff)))
+	d := mn
+	if mx > mn {
+		d += rand.Intn(mx - mn)
 	}
+	sleep := time.Duration(d) * time.Millisecond
 	c.Logger.LogAttrs(ctx, slog.LevelDebug, "rate_delay",
-		slog.Duration("sleep", d),
+		slog.Duration("sleep", sleep),
 	)
 	select {
-	case <-time.After(d):
+	case <-time.After(sleep):
 	case <-ctx.Done():
 	}
 }

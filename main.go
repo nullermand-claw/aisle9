@@ -19,13 +19,9 @@ func main() {
 	root := cmd.NewRoot(version)
 
 	if err := root.ExecuteContext(ctx); err != nil {
-		if ctx.Err() != nil {
-			fmt.Fprintln(os.Stderr, "aisle9: cancelled")
-		} else {
-			fmt.Fprintf(os.Stderr, "aisle9: failed: %s\n", err)
+		if ctx.Err() == nil {
+			fmt.Fprintf(os.Stderr, "aisle9: %s\n", err)
 		}
 		os.Exit(1)
 	}
-
-	fmt.Fprintln(os.Stderr, "aisle9: done")
 }

@@ -31,6 +31,31 @@ func (q *Queries) FailRun(ctx context.Context, arg FailRunParams) error {
 	return err
 }
 
+const findIncompleteRun = `-- name: FindIncompleteRun :one
+SELECT id, command, args, status, started_at, finished_at, items_total, items_done, errors
+FROM runs
+WHERE command = ? AND status = 'running'
+ORDER BY started_at DESC
+LIMIT 1
+`
+
+func (q *Queries) FindIncompleteRun(ctx context.Context, command string) (Run, error) {
+	row := q.db.QueryRowContext(ctx, findIncompleteRun, command)
+	var i Run
+	err := row.Scan(
+		&i.ID,
+		&i.Command,
+		&i.Args,
+		&i.Status,
+		&i.StartedAt,
+		&i.FinishedAt,
+		&i.ItemsTotal,
+		&i.ItemsDone,
+		&i.Errors,
+	)
+	return i, err
+}
+
 const finishRun = `-- name: FinishRun :exec
 UPDATE runs SET status = 'completed', finished_at = ?, items_done = ?, errors = ? WHERE id = ?
 `

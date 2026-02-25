@@ -2,13 +2,14 @@ package cmd
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nano-claw/aisle9/internal/config"
 	"github.com/nano-claw/aisle9/internal/fandango"
 	"github.com/nano-claw/aisle9/internal/logging"
@@ -17,35 +18,45 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// reservationResult is sent from the worker to the writer goroutine.
-type reservationResult struct {
-	HashCodeRow model.ShowtimeHashCodeRow
-	SeatMap     *fandango.SeatMapResponse
-	ETag        string
+// queueResult is sent from a worker to the collector goroutine.
+type queueResult struct {
+	Item    model.QueueItem
+	SeatMap *fandango.SeatMapResponse
+	ETag    string
+	Err     error
 }
 
 func ReservationsCmd() *cobra.Command {
 	var filePath string
 	var baseURL string
+	var workersOverride int
+	var resume bool
+	var showtimeHash string
 
 	cmd := &cobra.Command{
 		Use:   "reservations",
 		Short: "Scan seatmaps to track reservation data",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfgPath, _ := cmd.Root().PersistentFlags().GetString("config")
-			return runReservations(cmd.Context(), cfgPath, filePath, baseURL)
+			return runReservations(cmd.Context(), cfgPath, filePath, baseURL, workersOverride, resume, showtimeHash)
 		},
 	}
 
 	cmd.Flags().StringVar(&filePath, "file", "", "path to local seatmap JSON file (skips HTTP)")
 	cmd.Flags().StringVar(&baseURL, "base-url", "", "override base URL (e.g. http://localhost:8080)")
+	cmd.Flags().IntVar(&workersOverride, "workers", 0, "number of concurrent workers (overrides config)")
+	cmd.Flags().BoolVar(&resume, "resume", false, "resume an incomplete run")
+	cmd.Flags().StringVar(&showtimeHash, "showtime", "", "process a single showtime by hash code")
 
 	return cmd
 }
 
-func runReservations(ctx context.Context, cfgPath, filePath, baseURLOverride string) error {
+func runReservations(ctx context.Context, cfgPath, filePath, baseURLOverride string, workersOverride int, resume bool, showtimeHash string) error {
 	logger := logging.FromContext(ctx)
 	runStart := time.Now()
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
@@ -56,13 +67,24 @@ func runReservations(ctx context.Context, cfgPath, filePath, baseURLOverride str
 	if baseURLOverride != "" {
 		rcfg.BaseURL = baseURLOverride
 	}
+
+	workers := rcfg.Workers
+	if workers < 1 {
+		workers = 1
+	}
+	if workersOverride > 0 {
+		workers = workersOverride
+	}
+
 	logger.Info("run_config",
 		"command", "reservations",
 		"database", cfg.Database,
 		"base_url", rcfg.BaseURL,
 		"delay_min_ms", rcfg.DelayMinMs,
 		"delay_max_ms", rcfg.DelayMaxMs,
+		"workers", workers,
 		"file", filePath,
+		"resume", resume,
 	)
 
 	st, err := store.Open(cfg.Database)
@@ -71,10 +93,76 @@ func runReservations(ctx context.Context, cfgPath, filePath, baseURLOverride str
 	}
 	defer st.Close()
 
-	argsJSON, _ := json.Marshal(map[string]string{"file": filePath})
-	runID, err := st.StartRun(ctx, "reservations", string(argsJSON))
-	if err != nil {
-		return fmt.Errorf("starting run: %w", err)
+	var runID string
+
+	if resume {
+		incomplete, err := st.FindIncompleteRun(ctx, "reservations")
+		if err != nil {
+			return fmt.Errorf("finding incomplete run: %w", err)
+		}
+		if incomplete != nil {
+			runID = incomplete.ID
+			logger.Info("resuming_run", "run_id", runID)
+			if err := st.ResetWorkingToPending(ctx, runID); err != nil {
+				return fmt.Errorf("resetting working items: %w", err)
+			}
+		} else {
+			logger.Warn("no_incomplete_run_found", "msg", "starting fresh run")
+			resume = false // fall through to fresh run
+		}
+	}
+
+	if !resume {
+		argsJSON, _ := json.Marshal(map[string]string{"file": filePath, "showtime": showtimeHash})
+		runID, err = st.StartRun(ctx, "reservations", string(argsJSON))
+		if err != nil {
+			return fmt.Errorf("starting run: %w", err)
+		}
+
+		if showtimeHash != "" {
+			// Single showtime mode: queue just one item
+			hc, err := st.GetShowtimeByHashCode(ctx, showtimeHash)
+			if err != nil {
+				st.FailRun(ctx, runID, 0, 1)
+				return fmt.Errorf("looking up showtime %s: %w", showtimeHash, err)
+			}
+			etag, _ := st.LatestETagByHashCode(ctx, showtimeHash)
+			if err := st.InsertQueueItem(ctx, model.QueueItem{
+				ID:               newUUID(),
+				RunID:            runID,
+				ShowtimeHashCode: hc.ShowtimeHashCode,
+				TheaterID:        hc.TheaterID,
+				MovieID:          hc.MovieID,
+				TicketingDate:    hc.TicketingDate,
+				ShowtimeType:     hc.ShowtimeType,
+				ETag:             etag,
+			}); err != nil {
+				st.FailRun(ctx, runID, 0, 1)
+				return fmt.Errorf("inserting queue item: %w", err)
+			}
+			logger.Info("queue_populated", "count", 1, "showtime", showtimeHash)
+			if err := st.UpdateRunTotals(ctx, runID, 1, 0, 0); err != nil {
+				logger.Error("update_run_totals_failed", "err", err)
+			}
+		} else {
+			// Normal mode: populate full queue
+			queueSize, err := st.PopulateQueue(ctx, runID, logger)
+			if err != nil {
+				st.FailRun(ctx, runID, 0, 1)
+				return fmt.Errorf("populating queue: %w", err)
+			}
+			logger.Info("queue_populated", "count", queueSize)
+
+			if queueSize == 0 {
+				logger.Info("no items to process")
+				st.FinishRun(ctx, runID, 0, 0)
+				return nil
+			}
+
+			if err := st.UpdateRunTotals(ctx, runID, queueSize, 0, 0); err != nil {
+				logger.Error("update_run_totals_failed", "err", err)
+			}
+		}
 	}
 
 	// Attach log file now that we have the run ID
@@ -92,219 +180,199 @@ func runReservations(ctx context.Context, cfgPath, filePath, baseURLOverride str
 
 	logger.Info("run_started", "run_id", runID)
 
-	// Get distinct hash codes from showtimes
-	hashCodes, err := st.ListDistinctHashCodes(ctx)
+	// Load pending items from the queue
+	pendingItems, err := st.ListPendingQueueItems(ctx, runID)
 	if err != nil {
 		st.FailRun(ctx, runID, 0, 1)
-		return fmt.Errorf("listing hash codes: %w", err)
+		return fmt.Errorf("listing pending items: %w", err)
 	}
-	logger.Info("found_hash_codes", "count", len(hashCodes))
 
-	if len(hashCodes) == 0 {
-		logger.Info("no hash codes to process")
+	if len(pendingItems) == 0 {
+		logger.Info("no pending items")
 		st.FinishRun(ctx, runID, 0, 0)
 		return nil
 	}
 
-	// If --file is provided, parse once and use for all hash codes
+	logger.Info("pending_items", "count", len(pendingItems))
+
+	resultCh := make(chan queueResult, 10)
+
+	// File mode: load all items into workCh upfront, single goroutine reads local file
 	if filePath != "" {
-		return runReservationsFromFile(ctx, st, runID, hashCodes, filePath, logger, runStart)
-	}
-
-	// Create HTTP client
-	client := fandango.NewClient(
-		rcfg.BaseURL,
-		time.Duration(rcfg.TimeoutSec)*time.Second,
-		time.Duration(rcfg.DelayMinMs)*time.Millisecond,
-		time.Duration(rcfg.DelayMaxMs)*time.Millisecond,
-		logger,
-	)
-
-	// Pre-load ETags for all hash codes (avoids concurrent DB reads during fetch)
-	etagMap := make(map[string]string)
-	seen := make(map[string]bool)
-	for _, hc := range hashCodes {
-		if seen[hc.ShowtimeHashCode] {
-			continue
+		workCh := make(chan model.QueueItem, len(pendingItems))
+		for _, item := range pendingItems {
+			if err := st.UpdateQueueItemStatus(ctx, item.ID, "working"); err != nil {
+				logger.Error("mark_working_failed", "id", item.ID, "err", err)
+				continue
+			}
+			workCh <- item
 		}
-		seen[hc.ShowtimeHashCode] = true
-		etag, err := st.LatestETagByHashCode(ctx, hc.ShowtimeHashCode)
-		if err != nil && err != sql.ErrNoRows {
-			logger.Error("etag lookup failed", "hash", hc.ShowtimeHashCode, "err", err)
-			continue
+		close(workCh)
+
+		go func() {
+			defer close(resultCh)
+			processFileItems(ctx, workCh, filePath, resultCh, logger)
+		}()
+	} else {
+		// HTTP mode: RunState + feeder goroutine + dynamic workers
+		rs := &RunState{
+			Command:      "reservations",
+			StartTime:    runStart,
+			StopFeed:     make(chan struct{}),
+			CancelFn:     cancel,
+			nextWorkerID: workers,
 		}
-		etagMap[hc.ShowtimeHashCode] = etag
-	}
+		rs.MaxWorkers.Store(int32(workers))
+		rs.ItemsTotal.Store(int32(len(pendingItems)))
+		rs.DelayMinMs.Store(int32(rcfg.DelayMinMs))
+		rs.DelayMaxMs.Store(int32(rcfg.DelayMaxMs))
+		rs.TimeoutSec.Store(int32(rcfg.TimeoutSec))
 
-	// Count unique hash codes for progress tracking
-	total := len(etagMap)
+		go rs.ListenAndServeCtx(ctx, ctlSocketPath)
 
-	// Writer goroutine
-	resultCh := make(chan reservationResult, 10)
-	errCh := make(chan error, 1)
+		// Feeder goroutine: marks items as "working" and sends to workCh
+		workCh := make(chan model.QueueItem, workers)
+		go func() {
+			defer close(workCh)
+			for _, item := range pendingItems {
+				if err := st.UpdateQueueItemStatus(ctx, item.ID, "working"); err != nil {
+					logger.Error("mark_working_failed", "id", item.ID, "err", err)
+					continue
+				}
+				select {
+				case workCh <- item:
+				case <-ctx.Done():
+					return
+				case <-rs.StopFeed:
+					return
+				}
+			}
+		}()
 
-	go func() {
-		errCh <- writeReservations(ctx, st, runID, resultCh, logger)
-	}()
+		var wg sync.WaitGroup
 
-	// Worker: fetch seatmaps
-	seen = make(map[string]bool)
-	var totalFetched, totalSkipped, totalErrors, processed int
-	loopStart := time.Now()
+		scanWorker := func(workerID int) {
+			defer wg.Done()
+			rs.Active.Add(1)
+			defer rs.Active.Add(-1)
 
-	for _, hc := range hashCodes {
-		if ctx.Err() != nil {
-			break
-		}
+			client := fandango.NewClient(
+				rcfg.BaseURL,
+				time.Duration(rcfg.TimeoutSec)*time.Second,
+				rcfg.DelayMinMs,
+				rcfg.DelayMaxMs,
+				logger,
+			)
+			rs.RegisterClient(client)
+			defer rs.DeregisterClient(client)
 
-		if seen[hc.ShowtimeHashCode] {
-			continue
-		}
-		seen[hc.ShowtimeHashCode] = true
+			for item := range workCh {
+				if ctx.Err() != nil {
+					return
+				}
+				if rs.Draining.Load() {
+					return
+				}
+				// Check if we should self-exit (scaling down)
+				if rs.Active.Load() > rs.MaxWorkers.Load() {
+					return
+				}
 
-		// Rate limiting
-		client.RandSleep(ctx)
-		if ctx.Err() != nil {
-			break
-		}
+				client.RandSleep(ctx)
+				if ctx.Err() != nil {
+					return
+				}
 
-		etag := etagMap[hc.ShowtimeHashCode]
-
-		resp, newETag, err := client.FetchSeatMap(ctx, hc.ShowtimeHashCode, etag)
-		if err != nil {
-			logger.Error("fetch_seatmap_failed", "hash", hc.ShowtimeHashCode, "err", err)
-			totalErrors++
-		} else if resp == nil {
-			// 304 Not Modified
-			totalSkipped++
-		} else {
-			totalFetched++
-			resultCh <- reservationResult{
-				HashCodeRow: hc,
-				SeatMap:     resp,
-				ETag:        newETag,
+				resp, newETag, fetchErr := client.FetchSeatMap(ctx, item.ShowtimeHashCode, item.ETag)
+				resultCh <- queueResult{
+					Item:    item,
+					SeatMap: resp,
+					ETag:    newETag,
+					Err:     fetchErr,
+				}
+				rs.ItemsDone.Add(1)
+				if fetchErr != nil {
+					rs.Errors.Add(1)
+				}
 			}
 		}
 
-		processed++
-		elapsed := time.Since(loopStart)
-
-		// Emit progress every 10 items and on last item
-		if processed%10 == 0 || processed == total {
-			itemsPerSec := float64(processed) / elapsed.Seconds()
-			logger.Info("fetch_progress",
-				"processed", processed,
-				"total", total,
-				"fetched", totalFetched,
-				"skipped_304", totalSkipped,
-				"errors", totalErrors,
-				"elapsed", elapsed.String(),
-				"items_per_sec", fmt.Sprintf("%.2f", itemsPerSec),
-			)
+		rs.SpawnWorkerFn = func(id int) {
+			wg.Add(1)
+			go scanWorker(id)
 		}
-	}
-	close(resultCh)
 
-	totalElapsed := time.Since(loopStart)
-	itemsPerSec := float64(0)
-	if totalElapsed.Seconds() > 0 {
-		itemsPerSec = float64(processed) / totalElapsed.Seconds()
-	}
-	logger.Info("fetch_complete",
-		"fetched", totalFetched,
-		"skipped_304", totalSkipped,
-		"errors", totalErrors,
-		"total_elapsed", totalElapsed.String(),
-		"items_per_sec", fmt.Sprintf("%.2f", itemsPerSec),
-	)
+		for i := 0; i < workers; i++ {
+			wg.Add(1)
+			go scanWorker(i)
+		}
 
-	if err := <-errCh; err != nil {
-		st.FailRun(ctx, runID, totalFetched, totalErrors)
-		return fmt.Errorf("writing reservations: %w", err)
+		go func() {
+			wg.Wait()
+			close(resultCh)
+		}()
 	}
 
-	logger.Info("run_complete", "run_id", runID, "total_elapsed", time.Since(runStart).String())
-	return nil
-}
+	// Collector: single goroutine processes results
+	var totalWritten, totalSkipped, totalErrors int
+	collectStart := time.Now()
 
-// runReservationsFromFile uses a local seatmap JSON file for all hash codes.
-func runReservationsFromFile(ctx context.Context, st *store.Store, runID string, hashCodes []model.ShowtimeHashCodeRow, filePath string, logger *slog.Logger, runStart time.Time) error {
-	data, err := os.ReadFile(filePath)
-	if err != nil {
-		st.FailRun(ctx, runID, 0, 1)
-		return fmt.Errorf("reading seatmap file: %w", err)
-	}
-
-	seatmap, err := fandango.ParseSeatMapResponse(data)
-	if err != nil {
-		st.FailRun(ctx, runID, 0, 1)
-		return fmt.Errorf("parsing seatmap file: %w", err)
-	}
-
-	logger.Info("using_local_seatmap_file",
-		"file", filePath,
-		"available", seatmap.AvailableCount(),
-		"occupied", seatmap.OccupiedCount(),
-		"best_price_cents", seatmap.BestPriceCents(),
-	)
-
-	// Writer goroutine
-	resultCh := make(chan reservationResult, 10)
-	errCh := make(chan error, 1)
-
-	go func() {
-		errCh <- writeReservations(ctx, st, runID, resultCh, logger)
-	}()
-
-	seen := make(map[string]bool)
-	var totalSent int
-	for _, hc := range hashCodes {
+	for res := range resultCh {
 		if ctx.Err() != nil {
 			break
 		}
-		if seen[hc.ShowtimeHashCode] {
+
+		if res.Err != nil {
+			logger.Error("fetch_seatmap_failed", "hash", res.Item.ShowtimeHashCode, "err", res.Err)
+			totalErrors++
+			st.UpdateQueueItemStatus(ctx, res.Item.ID, "failed")
 			continue
 		}
-		seen[hc.ShowtimeHashCode] = true
-		totalSent++
-		resultCh <- reservationResult{
-			HashCodeRow: hc,
-			SeatMap:     seatmap,
-			ETag:        "",
+
+		if res.SeatMap == nil {
+			// ETag unchanged — copy previous observation with new run_id/observed_at
+			logger.LogAttrs(ctx, slog.LevelDebug, "etag_not_modified",
+				slog.String("hash", res.Item.ShowtimeHashCode),
+				slog.String("etag", res.ETag),
+			)
+			prev, err := st.LatestReservationByHashCode(ctx, res.Item.ShowtimeHashCode)
+			if err != nil {
+				logger.Error("lookup_previous_reservation_failed", "hash", res.Item.ShowtimeHashCode, "err", err)
+				totalSkipped++
+				st.UpdateQueueItemStatus(ctx, res.Item.ID, "completed")
+				continue
+			}
+			prev.RunID = runID
+			prev.ObservedAt = time.Now().UTC()
+			if _, err := st.InsertReservation(ctx, *prev); err != nil {
+				logger.Error("insert_reservation_copy_failed", "hash", res.Item.ShowtimeHashCode, "err", err)
+				totalErrors++
+				st.UpdateQueueItemStatus(ctx, res.Item.ID, "failed")
+				continue
+			}
+			totalWritten++
+			st.UpdateQueueItemStatus(ctx, res.Item.ID, "completed")
+			continue
 		}
-	}
-	close(resultCh)
 
-	if err := <-errCh; err != nil {
-		st.FailRun(ctx, runID, totalSent, 1)
-		return fmt.Errorf("writing reservations: %w", err)
-	}
+		etagChanged := res.Item.ETag == "" || res.Item.ETag != res.ETag
+		logger.LogAttrs(ctx, slog.LevelDebug, "etag_result",
+			slog.String("hash", res.Item.ShowtimeHashCode),
+			slog.String("old_etag", res.Item.ETag),
+			slog.String("new_etag", res.ETag),
+			slog.Bool("changed", etagChanged),
+		)
 
-	logger.Info("run_complete", "run_id", runID, "total_elapsed", time.Since(runStart).String())
-	return nil
-}
-
-func writeReservations(ctx context.Context, st *store.Store, runID string, results <-chan reservationResult, logger *slog.Logger) error {
-	var totalWritten, totalErrors int
-	writeStart := time.Now()
-
-	for res := range results {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		itemStart := time.Now()
 		info := res.SeatMap.SeatCounts()
 		priceCents := res.SeatMap.BestPriceCents()
-
 		occupiedJSON, _ := json.Marshal(info.OccupiedSeats)
 
 		_, err := st.InsertReservation(ctx, model.Reservation{
-			TheaterID:        res.HashCodeRow.TheaterID,
-			MovieID:          res.HashCodeRow.MovieID,
-			ShowtimeHashCode: res.HashCodeRow.ShowtimeHashCode,
-			TicketingDate:    res.HashCodeRow.TicketingDate,
-			ShowtimeType:     res.HashCodeRow.ShowtimeType,
+			TheaterID:        res.Item.TheaterID,
+			MovieID:          res.Item.MovieID,
+			ShowtimeHashCode: res.Item.ShowtimeHashCode,
+			TicketingDate:    res.Item.TicketingDate,
+			ShowtimeType:     res.Item.ShowtimeType,
 			ObservedAt:       time.Now().UTC(),
 			Available:        info.Available,
 			Occupied:         info.Occupied,
@@ -314,29 +382,84 @@ func writeReservations(ctx context.Context, st *store.Store, runID string, resul
 			OccupiedSeats:    string(occupiedJSON),
 		})
 		if err != nil {
-			logger.Error("insert_reservation_failed", "hash", res.HashCodeRow.ShowtimeHashCode, "err", err)
+			logger.Error("insert_reservation_failed", "hash", res.Item.ShowtimeHashCode, "err", err)
 			totalErrors++
+			st.UpdateQueueItemStatus(ctx, res.Item.ID, "failed")
 			continue
 		}
 
+		totalWritten++
+		st.UpdateQueueItemStatus(ctx, res.Item.ID, "completed")
+
 		logger.LogAttrs(ctx, slog.LevelDebug, "reservation_written",
-			slog.String("hash", res.HashCodeRow.ShowtimeHashCode),
+			slog.String("hash", res.Item.ShowtimeHashCode),
 			slog.Int("available", info.Available),
 			slog.Int("occupied", info.Occupied),
-			slog.Duration("item_elapsed", time.Since(itemStart)),
 		)
-		totalWritten++
+
+		// Periodic progress update every 10 items
+		processed := totalWritten + totalSkipped + totalErrors
+		if processed%10 == 0 {
+			st.UpdateRunTotals(ctx, runID, len(pendingItems), totalWritten, totalErrors)
+		}
 	}
 
-	logger.Info("write_complete",
-		"reservations_written", totalWritten,
+	elapsed := time.Since(collectStart)
+	logger.Info("collect_complete",
+		"written", totalWritten,
+		"skipped_304", totalSkipped,
 		"errors", totalErrors,
-		"write_elapsed", time.Since(writeStart).String(),
+		"elapsed", elapsed.String(),
 	)
+
+	if ctx.Err() != nil {
+		// Interrupted — leave run as "running" for resume
+		st.UpdateRunTotals(ctx, runID, len(pendingItems), totalWritten, totalErrors)
+		logger.Info("run_interrupted", "run_id", runID)
+		return ctx.Err()
+	}
 
 	if err := st.FinishRun(ctx, runID, totalWritten, totalErrors); err != nil {
 		return fmt.Errorf("finishing run: %w", err)
 	}
 
+	logger.Info("run_complete", "run_id", runID, "total_elapsed", time.Since(runStart).String())
 	return nil
+}
+
+// processFileItems reads a local seatmap file and sends results for all queue items.
+func processFileItems(ctx context.Context, workCh <-chan model.QueueItem, filePath string, resultCh chan<- queueResult, logger *slog.Logger) {
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		logger.Error("read_seatmap_file_failed", "file", filePath, "err", err)
+		return
+	}
+
+	seatmap, err := fandango.ParseSeatMapResponse(data)
+	if err != nil {
+		logger.Error("parse_seatmap_file_failed", "file", filePath, "err", err)
+		return
+	}
+
+	logger.Info("using_local_seatmap_file",
+		"file", filePath,
+		"available", seatmap.AvailableCount(),
+		"occupied", seatmap.OccupiedCount(),
+		"best_price_cents", seatmap.BestPriceCents(),
+	)
+
+	for item := range workCh {
+		if ctx.Err() != nil {
+			return
+		}
+		resultCh <- queueResult{
+			Item:    item,
+			SeatMap: seatmap,
+			ETag:    "",
+		}
+	}
+}
+
+func newUUID() string {
+	return uuid.Must(uuid.NewV7()).String()
 }

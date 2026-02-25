@@ -234,6 +234,7 @@ func writeData(ctx context.Context, st *store.Store, runID string, results <-cha
 				Address:    t.Address,
 				City:       t.City,
 				State:      t.State,
+				ZipCode:    t.ZipCode,
 				Latitude:   t.Latitude,
 				Longitude:  t.Longitude,
 				IsOpen:     t.IsOpen,

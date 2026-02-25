@@ -76,11 +76,25 @@ CREATE TABLE IF NOT EXISTS reservations (
     price_cents        INTEGER NOT NULL DEFAULT 0,
     etag               TEXT NOT NULL DEFAULT '',
     run_id             TEXT NOT NULL DEFAULT '',
-    occupied_seats     TEXT NOT NULL DEFAULT '',
-    created_at         DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    occupied_seats     TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_reservations_hash ON reservations(showtime_hash_code);
 CREATE INDEX IF NOT EXISTS idx_reservations_run ON reservations(run_id);
 CREATE INDEX IF NOT EXISTS idx_reservations_observed ON reservations(observed_at);
 CREATE INDEX IF NOT EXISTS idx_reservations_theater_movie ON reservations(theater_id, movie_id);
+
+CREATE TABLE IF NOT EXISTS reservations_q (
+    id                 TEXT PRIMARY KEY,
+    run_id             TEXT NOT NULL REFERENCES runs(id),
+    showtime_hash_code TEXT NOT NULL,
+    theater_id         TEXT NOT NULL,
+    movie_id           TEXT NOT NULL,
+    ticketing_date     TEXT NOT NULL,
+    showtime_type      TEXT NOT NULL DEFAULT '',
+    etag               TEXT NOT NULL DEFAULT '',
+    status             TEXT NOT NULL DEFAULT 'pending',
+    created_at         DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    updated_at         DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_reservations_q_run_status ON reservations_q(run_id, status);

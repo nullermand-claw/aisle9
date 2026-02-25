@@ -21,6 +21,35 @@ func (q *Queries) CountShowtimesByRunID(ctx context.Context, runID string) (int6
 	return count, err
 }
 
+const getShowtimeByHashCode = `-- name: GetShowtimeByHashCode :one
+SELECT s.showtime_hash_code, s.theater_id, s.movie_id, s.ticketing_date, s.showtime_type
+FROM showtimes s
+WHERE s.showtime_hash_code = ?
+ORDER BY s.observed_at DESC
+LIMIT 1
+`
+
+type GetShowtimeByHashCodeRow struct {
+	ShowtimeHashCode string
+	TheaterID        string
+	MovieID          string
+	TicketingDate    string
+	ShowtimeType     string
+}
+
+func (q *Queries) GetShowtimeByHashCode(ctx context.Context, showtimeHashCode string) (GetShowtimeByHashCodeRow, error) {
+	row := q.db.QueryRowContext(ctx, getShowtimeByHashCode, showtimeHashCode)
+	var i GetShowtimeByHashCodeRow
+	err := row.Scan(
+		&i.ShowtimeHashCode,
+		&i.TheaterID,
+		&i.MovieID,
+		&i.TicketingDate,
+		&i.ShowtimeType,
+	)
+	return i, err
+}
+
 const insertShowtime = `-- name: InsertShowtime :one
 INSERT INTO showtimes (id, theater_id, movie_id, run_id, ticketing_date, expired, has_matinee_msg, showtime_hash_code, showtime_type, film_format, film_format_header, etag, observed_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

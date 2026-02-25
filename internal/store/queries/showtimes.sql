@@ -10,6 +10,13 @@ SELECT COUNT(*) FROM showtimes WHERE run_id = ?;
 SELECT id, theater_id, movie_id, run_id, ticketing_date, expired, has_matinee_msg, showtime_hash_code, showtime_type, film_format, film_format_header, etag, observed_at, created_at
 FROM showtimes WHERE run_id = ? ORDER BY ticketing_date;
 
+-- name: GetShowtimeByHashCode :one
+SELECT s.showtime_hash_code, s.theater_id, s.movie_id, s.ticketing_date, s.showtime_type
+FROM showtimes s
+WHERE s.showtime_hash_code = ?
+ORDER BY s.observed_at DESC
+LIMIT 1;
+
 -- name: ListDistinctHashCodes :many
 SELECT s.showtime_hash_code, s.theater_id, s.movie_id, s.ticketing_date, s.showtime_type
 FROM showtimes s

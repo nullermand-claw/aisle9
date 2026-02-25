@@ -21,6 +21,7 @@ type ReservationsConfig struct {
 	DelayMinMs int    `yaml:"delay_min_ms"`
 	DelayMaxMs int    `yaml:"delay_max_ms"`
 	TimeoutSec int    `yaml:"timeout_sec"`
+	Workers    int    `yaml:"workers"`
 }
 
 type Config struct {
@@ -52,6 +53,7 @@ func Load(path string) (*Config, error) {
 			DelayMinMs: 1000,
 			DelayMaxMs: 3000,
 			TimeoutSec: 30,
+			Workers:    1,
 		},
 	}
 

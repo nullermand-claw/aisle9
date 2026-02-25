@@ -74,16 +74,17 @@ func TestOccupiedCount(t *testing.T) {
 	}
 }
 
-func TestOccupiedSeatIDs(t *testing.T) {
+func TestOccupiedSeatPositions(t *testing.T) {
 	resp := loadSeatmapFixture(t)
-	ids := resp.OccupiedSeatIDs()
-	if len(ids) != 2 {
-		t.Fatalf("OccupiedSeatIDs() len = %d, want 2", len(ids))
+	seats := resp.OccupiedSeatPositions()
+	if len(seats) != 2 {
+		t.Fatalf("OccupiedSeatPositions() len = %d, want 2", len(seats))
 	}
-	want := map[string]bool{"A3": true, "B2": true}
-	for _, id := range ids {
-		if !want[id] {
-			t.Errorf("unexpected occupied seat: %s", id)
+	// A3 is row=1,col=3; B2 is row=2,col=2
+	want := map[[2]int]bool{{1, 3}: true, {2, 2}: true}
+	for _, s := range seats {
+		if !want[s] {
+			t.Errorf("unexpected occupied seat: row=%d col=%d", s[0], s[1])
 		}
 	}
 }
