@@ -230,15 +230,18 @@ func runReservations(ctx context.Context, cfgPath, filePath, baseURLOverride str
 
 		go rs.ListenAndServeCtx(ctx, ctlSocketPath)
 
-		// Feeder goroutine: marks items as "working" and sends to workCh
+		// Mark all items as "working" upfront to avoid DB writes in the feeder.
+		for _, item := range pendingItems {
+			if err := st.UpdateQueueItemStatus(ctx, item.ID, "working"); err != nil {
+				logger.Error("mark_working_failed", "id", item.ID, "err", err)
+			}
+		}
+
+		// Feeder goroutine: sends items to workers (no DB writes)
 		workCh := make(chan model.QueueItem, workers)
 		go func() {
 			defer close(workCh)
 			for _, item := range pendingItems {
-				if err := st.UpdateQueueItemStatus(ctx, item.ID, "working"); err != nil {
-					logger.Error("mark_working_failed", "id", item.ID, "err", err)
-					continue
-				}
 				select {
 				case workCh <- item:
 				case <-ctx.Done():

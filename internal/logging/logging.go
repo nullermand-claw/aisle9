@@ -64,7 +64,7 @@ func OpenRunLog(tw *TeeWriter, logDir, command, runID string) (string, func(), e
 		return "", noop, fmt.Errorf("creating log dir: %w", err)
 	}
 
-	filename := fmt.Sprintf("%s-%s.log", command, runID)
+	filename := fmt.Sprintf("%s-%s.jsonl", command, runID)
 	path := filepath.Join(logDir, filename)
 
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)

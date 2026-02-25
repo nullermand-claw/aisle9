@@ -218,6 +218,81 @@ func (c *Client) headETag(ctx context.Context, url string) (string, error) {
 	return resp.Header.Get("ETag"), nil
 }
 
+// FetchPage fetches a raw page by URL and returns the response body.
+// It uses the same Cloudflare detection logic as FetchSeatMap.
+func (c *Client) FetchPage(ctx context.Context, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("creating request: %w", err)
+	}
+
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Referer", c.BaseURL+"/")
+
+	c.Logger.LogAttrs(ctx, slog.LevelDebug, "http_request",
+		slog.String("method", http.MethodGet),
+		slog.String("url", url),
+	)
+
+	start := time.Now()
+	resp, err := c.HTTPClient.Do(req)
+	elapsed := time.Since(start)
+
+	if err != nil {
+		c.Logger.LogAttrs(ctx, slog.LevelError, "http_error",
+			slog.String("url", url),
+			slog.Duration("elapsed", elapsed),
+			slog.String("error", err.Error()),
+		)
+		return nil, fmt.Errorf("fetching page: %w", err)
+	}
+	defer resp.Body.Close()
+
+	cfRay := resp.Header.Get("Cf-Ray")
+
+	if resp.StatusCode == http.StatusTooManyRequests ||
+		resp.StatusCode == http.StatusForbidden ||
+		resp.StatusCode == http.StatusServiceUnavailable {
+		c.Logger.LogAttrs(ctx, slog.LevelError, "cloudflare_block",
+			slog.String("url", url),
+			slog.Int("status", resp.StatusCode),
+			slog.String("cf_ray", cfRay),
+			slog.Duration("elapsed", elapsed),
+		)
+		return nil, fmt.Errorf("page %s: blocked status %d", url, resp.StatusCode)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		c.Logger.LogAttrs(ctx, slog.LevelError, "http_response",
+			slog.String("url", url),
+			slog.Int("status", resp.StatusCode),
+			slog.String("cf_ray", cfRay),
+			slog.Duration("elapsed", elapsed),
+		)
+		return nil, fmt.Errorf("page %s: unexpected status %d", url, resp.StatusCode)
+	}
+
+	c.Logger.LogAttrs(ctx, slog.LevelDebug, "http_response",
+		slog.String("url", url),
+		slog.Int("status", resp.StatusCode),
+		slog.Duration("elapsed", elapsed),
+		slog.String("cf_ray", cfRay),
+	)
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("reading page body: %w", err)
+	}
+	c.BytesFetched.Add(int64(len(body)))
+
+	c.Logger.LogAttrs(ctx, slog.LevelDebug, "http_body",
+		slog.String("url", url),
+		slog.Int("body_bytes", len(body)),
+	)
+
+	return body, nil
+}
+
 // RandSleep sleeps for a random duration between delayMin and delayMax,
 // or returns early if the context is cancelled.
 func (c *Client) RandSleep(ctx context.Context) {

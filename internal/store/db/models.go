@@ -98,3 +98,13 @@ type Theater struct {
 	CreatedAt  time.Time
 	UpdatedAt  time.Time
 }
+
+type ZipCode struct {
+	ZipCode   string
+	City      string
+	State     string
+	Latitude  float64
+	Longitude float64
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}

@@ -24,7 +24,7 @@ func TestSetupWritesJSON(t *testing.T) {
 
 	logger.Info("test_message", "key", "value")
 
-	data, err := os.ReadFile(filepath.Join(dir, "test-run123.log"))
+	data, err := os.ReadFile(filepath.Join(dir, "test-run123.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestOpenRunLogFilename(t *testing.T) {
 		t.Fatalf("expected 1 log file, got %d", len(entries))
 	}
 
-	if entries[0].Name() != "reservations-019c-abc.log" {
+	if entries[0].Name() != "reservations-019c-abc.jsonl" {
 		t.Errorf("unexpected log filename: %s", entries[0].Name())
 	}
 }
@@ -125,7 +125,7 @@ func TestSetupDebugLevelFilters(t *testing.T) {
 	logger.Info("should_appear")
 	closeLog()
 
-	data, _ := os.ReadFile(filepath.Join(dir, "test-filter-run.log"))
+	data, _ := os.ReadFile(filepath.Join(dir, "test-filter-run.jsonl"))
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(lines) != 1 {
 		t.Errorf("expected 1 log line (DEBUG filtered), got %d: %s", len(lines), string(data))
@@ -148,7 +148,7 @@ func TestTeeWriterLateAttach(t *testing.T) {
 	logger.Info("after_file")
 	closeLog()
 
-	data, _ := os.ReadFile(filepath.Join(dir, "test-late.log"))
+	data, _ := os.ReadFile(filepath.Join(dir, "test-late.jsonl"))
 	content := string(data)
 
 	if strings.Contains(content, "before_file") {

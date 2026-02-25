@@ -46,6 +46,11 @@ func Open(dbPath string) (*Store, error) {
 		return nil, fmt.Errorf("setting busy timeout: %w", err)
 	}
 
+	// SQLite only supports one writer at a time. Limiting to a single
+	// connection serializes all DB access and prevents SQLITE_BUSY errors
+	// from concurrent goroutines.
+	sqlDB.SetMaxOpenConns(1)
+
 	if _, err := sqlDB.Exec(schemaSQL); err != nil {
 		sqlDB.Close()
 		return nil, fmt.Errorf("creating schema: %w", err)
@@ -88,6 +93,21 @@ func (s *Store) UpsertTheater(ctx context.Context, t model.Theater) (string, err
 		return "", fmt.Errorf("upserting theater: %w", err)
 	}
 	return id, nil
+}
+
+// --- Zip Codes ---
+
+func (s *Store) UpsertZipCode(ctx context.Context, zipCode, city, state string, lat, lon float64) error {
+	if zipCode == "" {
+		return nil
+	}
+	return s.queries.UpsertZipCode(ctx, db.UpsertZipCodeParams{
+		ZipCode:   zipCode,
+		City:      city,
+		State:     state,
+		Latitude:  lat,
+		Longitude: lon,
+	})
 }
 
 // --- Movies ---

@@ -28,6 +28,16 @@ CREATE TABLE IF NOT EXISTS theaters (
     updated_at  DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
+CREATE TABLE IF NOT EXISTS zip_codes (
+    zip_code   TEXT PRIMARY KEY,
+    city       TEXT NOT NULL DEFAULT '',
+    state      TEXT NOT NULL DEFAULT '',
+    latitude   REAL NOT NULL DEFAULT 0,
+    longitude  REAL NOT NULL DEFAULT 0,
+    created_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    updated_at DATETIME NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+
 CREATE TABLE IF NOT EXISTS movies (
     id           TEXT PRIMARY KEY,
     fandango_id  TEXT NOT NULL UNIQUE,

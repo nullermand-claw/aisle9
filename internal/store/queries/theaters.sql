@@ -8,6 +8,7 @@ ON CONFLICT(fandango_id) DO UPDATE SET
   address = CASE WHEN excluded.address = '' THEN theaters.address ELSE excluded.address END,
   city = CASE WHEN excluded.city = '' THEN theaters.city ELSE excluded.city END,
   state = CASE WHEN excluded.state = '' THEN theaters.state ELSE excluded.state END,
+  zip_code = CASE WHEN excluded.zip_code = '' THEN theaters.zip_code ELSE excluded.zip_code END,
   latitude = excluded.latitude,
   longitude = excluded.longitude,
   is_open = excluded.is_open,
